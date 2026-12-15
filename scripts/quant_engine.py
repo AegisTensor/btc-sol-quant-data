@@ -104,6 +104,12 @@ def load_candles(path: Path, symbol: str, interval: str) -> list[Candle]:
                 raise DataGateError(f"{path}:{line}: negative volume or trade count")
             if taker_base > volume + 1e-9 or taker_quote > quote_volume + 1e-7:
                 raise DataGateError(f"{path}:{line}: taker-buy volume exceeds total volume")
+            expected_open_utc = datetime.fromtimestamp(open_ms / 1000, timezone.utc).isoformat()
+            expected_close_utc = datetime.fromtimestamp(close_ms / 1000, timezone.utc).isoformat()
+            if row["open_time_utc"] != expected_open_utc:
+                raise DataGateError(f"{path}:{line}: open_time_utc does not match open_time_ms")
+            if row["close_time_utc"] != expected_close_utc:
+                raise DataGateError(f"{path}:{line}: close_time_utc does not match close_time_ms")
             if open_ms % step:
                 raise DataGateError(f"{path}:{line}: misaligned open timestamp")
             if close_ms < open_ms or close_ms > open_ms + step - 1:
@@ -423,6 +429,19 @@ def analyse(
             )
             loaded[symbol][interval] = bars
             timeframe_stats[symbol][interval] = _latest_timeframe(bars, interval)
+
+    # Relative-strength comparisons are meaningful only when each asset is
+    # evaluated at the same last-closed candle for a given timeframe.
+    for interval in TIMEFRAMES:
+        close_times = {
+            symbol: loaded[symbol][interval][-1].close_time_ms
+            for symbol in ASSETS
+        }
+        if len(set(close_times.values())) != 1:
+            raise DataGateError(
+                f"{interval}: assets are not aligned to the same last-closed candle: "
+                + ", ".join(f"{symbol}={value}" for symbol, value in close_times.items())
+            )
 
     returns = {
         symbol: timeframe_stats[symbol]["1h"]["return_24h"]
