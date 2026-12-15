@@ -73,6 +73,33 @@ class TimelineTests(unittest.TestCase):
         self.assertIsNone(values[second_start + 48])
         self.assertTrue(values[second_start + 49]["ready"])
 
+    def test_signal_before_oos_start_is_not_entered(self):
+        bars = [
+            make_bar(0, open_price=100.0, close=100.0),
+            make_bar(1, open_price=100.0, high=104.0, low=99.5, close=103.0),
+            make_bar(2, open_price=103.0, high=104.0, low=102.5, close=103.0),
+        ]
+        stats = [
+            {"atr14": 1.0, "swing_low10": 99.0},
+            None,
+            None,
+        ]
+        result = qb._simulate_one(
+            symbol="BTCUSDT",
+            strategy="momentum",
+            bars=bars,
+            stats=stats,
+            signals=[True, False, False],
+            initial_equity=10_000.0,
+            risk_pct=1.0,
+            fee_bps_per_side=10.0,
+            half_spread_bps=2.0,
+            slippage_bps_per_side=3.0,
+            signal_start_ms=bars[0].close_time_ms + 1,
+        )
+        self.assertEqual(result["trades"], [])
+        self.assertIsNone(result["open_position"])
+
     def test_future_bars_do_not_change_prior_indicator_snapshots(self):
         prefix = [
             make_bar(i, open_price=100 + i * 0.1, close=100 + i * 0.1)
