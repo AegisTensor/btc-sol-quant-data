@@ -59,6 +59,20 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(values[49]["ready"])
         self.assertTrue(values[54]["ready"])
 
+    def test_indicators_restart_after_a_missing_hour(self):
+        first = [
+            make_bar(i, open_price=100 + i * 0.1, close=100 + i * 0.1)
+            for i in range(55)
+        ]
+        second = [
+            make_bar(i + 56, open_price=120 + i * 0.1, close=120 + i * 0.1)
+            for i in range(55)
+        ]
+        values = qb._indicator_timeline(first + second)
+        second_start = len(first)
+        self.assertIsNone(values[second_start + 48])
+        self.assertTrue(values[second_start + 49]["ready"])
+
     def test_future_bars_do_not_change_prior_indicator_snapshots(self):
         prefix = [
             make_bar(i, open_price=100 + i * 0.1, close=100 + i * 0.1)
