@@ -68,3 +68,12 @@ El repositorio incluye un motor reproducible de análisis para los cuatro activo
 Ejecución: descargar los archivos de la rama `market-data` y correr `python3 scripts/quant_engine.py`. El resultado JSON se guarda en `reports/quant_analysis.json`. También se puede generar desde **Actions → Generate Quant Research Report → Run workflow**. Ese workflow toma el snapshot actual de `market-data`, ejecuta el data gate y publica `reports/quant_analysis.json` en esa rama. No recibe ni guarda el capital de la cuenta.
 
 **Estado:** herramienta de investigación v0.1. Las reglas todavía no están validadas mediante backtesting fuera de muestra. No incorpora comisiones, spread ni slippage, no coordina riesgo de cartera y no ejecuta órdenes.
+
+
+## Backtesting histórico (v0.1)
+
+Se agregó un backtester LONG Spot para evaluar las cuatro reglas del motor con ejecución en la siguiente apertura 1H, confirmaciones 4H/1D solo cuando ya están cerradas, y supuestos separados de comisión, half-spread y slippage. Incluye tratamiento conservador de gaps y velas que tocan stop y objetivo en el mismo período.
+
+Consulta docs/quant-backtest-v0.1.md. La ejecución desde **Actions → Generate Quant Backtest → Run workflow** publica reports/backtest_summary.json y reports/backtest_trades.csv en market-data.
+
+**Importante:** cada activo/estrategia se simula con capital independiente. Los retornos no representan una cartera combinada ni demuestran rentabilidad futura. Las hipótesis de costes son ajustables y no equivalen a las condiciones exactas de una cuenta Binance.
