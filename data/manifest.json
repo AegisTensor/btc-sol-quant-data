@@ -1,0 +1,310 @@
+{
+  "schema_version": 2,
+  "generated_at_utc": "2026-12-15T02:48:47.327399+00:00",
+  "binance_server_time_utc": "2026-12-15T02:48:47.255000+00:00",
+  "source": "https://data-api.binance.vision",
+  "market": "Binance Spot",
+  "api_key_used": false,
+  "trading_access_used": false,
+  "timestamp_unit": "milliseconds",
+  "closed_candles_only": true,
+  "known_market_events": [
+    {
+      "id": "binance-spot-trading-halt-2023-03-24",
+      "market": "Binance Spot",
+      "symbols": [
+        "BTCUSDT",
+        "SOLUSDT"
+      ],
+      "official_suspension_utc": "2023-03-24T11:27:00Z",
+      "start_utc": "2023-03-24T11:28:00Z",
+      "resume_utc": "2023-03-24T14:00:00Z",
+      "classification": "CONFIRMED_EXCHANGE_WIDE_TRADING_HALT",
+      "reason": "Spot trading was suspended after a matching-engine bug involving trailing-stop orders; trading resumed at 14:00 UTC.",
+      "handling": "Do not synthesize or forward-fill candles inside the halt. Exclude the affected interval and account for the discontinuity at the resumption boundary in time-based indicators and backtests.",
+      "evidence_notes": "Binance states spot trading was disabled at 11:27 UTC and resumed at 14:00 UTC. Binance Public Data maintainers document no BTCUSDT bars from 12:40 to 13:59, a zero-trade 12:00 1h candle with an early close_time, and recommend treating 11:28–14:00 UTC as a halt. This project applies the confirmed Spot-wide event to its BTCUSDT and SOLUSDT datasets.",
+      "sources": [
+        {
+          "label": "Binance official incident explanation",
+          "url": "https://www.binance.com/en/blog/from-our-ceo/6789340645608890113"
+        },
+        {
+          "label": "Binance official maintenance-complete announcement",
+          "url": "https://www.binance.com/en/support/announcement/detail/813a31506e9f478ea8c1058b425df87a"
+        },
+        {
+          "label": "Binance Public Data maintainer confirmation",
+          "url": "https://github.com/binance/binance-public-data/issues/501"
+        },
+        {
+          "label": "Binance Public Data maintainer confirmation of truncated kline close_time",
+          "url": "https://github.com/binance/binance-public-data/issues/505"
+        }
+      ]
+    }
+  ],
+  "datasets": {
+    "BTCUSDT_1h": {
+      "file": "data/history/BTCUSDT_1h.csv",
+      "sha256": "014b282496e5d6d84e51bad8d2bc4a9798f2c2d51e48f7f44e00c73d8586763e",
+      "quality": {
+        "rows": 34657,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-15T01:00:00+00:00",
+        "last_close_utc": "2026-12-15T01:59:59.999000+00:00",
+        "gaps_count": 1,
+        "gap_ranges_count": 1,
+        "gap_examples": [
+          {
+            "from_open_time_ms": 1679662800000,
+            "to_open_time_ms": 1679662800000,
+            "missing_intervals_estimate": 1,
+            "known_market_halt_intervals": 1,
+            "unexplained_intervals": 0,
+            "classification": "KNOWN_MARKET_HALT",
+            "known_market_halt_ids": [
+              "binance-spot-trading-halt-2023-03-24"
+            ]
+          }
+        ],
+        "known_market_halt_gaps_count": 1,
+        "unexplained_gaps_count": 0,
+        "known_market_halt_close_time_anomalies_count": 1,
+        "unexplained_close_time_anomalies_count": 0,
+        "known_market_halt_ids": [
+          "binance-spot-trading-halt-2023-03-24"
+        ],
+        "invalid_ohlc_count": 0,
+        "invalid_ohlc_rows": [],
+        "invalid_values_count": 0,
+        "invalid_values_rows": [],
+        "misaligned_timestamps_count": 0,
+        "misaligned_timestamps": [],
+        "close_time_anomalies_count": 1,
+        "close_time_anomalies": [
+          {
+            "open_time_utc": "2023-03-24T12:00:00+00:00",
+            "open_time_ms": 1679659200000,
+            "close_time_ms": 1679661581646,
+            "expected_close_time_ms": 1679662799999,
+            "kind": "short_interval",
+            "classification": "KNOWN_MARKET_HALT",
+            "known_market_halt_ids": [
+              "binance-spot-trading-halt-2023-03-24"
+            ]
+          }
+        ],
+        "duplicate_rows_collapsed": 0,
+        "freshness_status": "CURRENT",
+        "expected_last_closed_open_ms": 1797296400000,
+        "freshness_lag_ms": 0,
+        "quality_status": "KNOWN_MARKET_HALT"
+      },
+      "new_rows_this_run": 0,
+      "recovered_rows_this_run": 0,
+      "recovery_attempts": [],
+      "recovery_skipped_known_halt_intervals": 1
+    },
+    "BTCUSDT_4h": {
+      "file": "data/history/BTCUSDT_4h.csv",
+      "sha256": "6dd9b86864d2f330dd1c293ef5b554a213be6eb348f3bc273177f26ace473536",
+      "quality": {
+        "rows": 8664,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T20:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "gaps_count": 0,
+        "gap_ranges_count": 0,
+        "gap_examples": [],
+        "known_market_halt_gaps_count": 0,
+        "unexplained_gaps_count": 0,
+        "known_market_halt_close_time_anomalies_count": 0,
+        "unexplained_close_time_anomalies_count": 0,
+        "known_market_halt_ids": [],
+        "invalid_ohlc_count": 0,
+        "invalid_ohlc_rows": [],
+        "invalid_values_count": 0,
+        "invalid_values_rows": [],
+        "misaligned_timestamps_count": 0,
+        "misaligned_timestamps": [],
+        "close_time_anomalies_count": 0,
+        "close_time_anomalies": [],
+        "duplicate_rows_collapsed": 0,
+        "freshness_status": "CURRENT",
+        "expected_last_closed_open_ms": 1797278400000,
+        "freshness_lag_ms": 0,
+        "quality_status": "HEALTHY"
+      },
+      "new_rows_this_run": 0,
+      "recovered_rows_this_run": 0,
+      "recovery_attempts": [],
+      "recovery_skipped_known_halt_intervals": 0
+    },
+    "BTCUSDT_1d": {
+      "file": "data/history/BTCUSDT_1d.csv",
+      "sha256": "1c481d6a2184ffa03e69b99c44044efe89635298d992e6b9c700fc972bf6900b",
+      "quality": {
+        "rows": 1444,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T00:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "gaps_count": 0,
+        "gap_ranges_count": 0,
+        "gap_examples": [],
+        "known_market_halt_gaps_count": 0,
+        "unexplained_gaps_count": 0,
+        "known_market_halt_close_time_anomalies_count": 0,
+        "unexplained_close_time_anomalies_count": 0,
+        "known_market_halt_ids": [],
+        "invalid_ohlc_count": 0,
+        "invalid_ohlc_rows": [],
+        "invalid_values_count": 0,
+        "invalid_values_rows": [],
+        "misaligned_timestamps_count": 0,
+        "misaligned_timestamps": [],
+        "close_time_anomalies_count": 0,
+        "close_time_anomalies": [],
+        "duplicate_rows_collapsed": 0,
+        "freshness_status": "CURRENT",
+        "expected_last_closed_open_ms": 1797206400000,
+        "freshness_lag_ms": 0,
+        "quality_status": "HEALTHY"
+      },
+      "new_rows_this_run": 0,
+      "recovered_rows_this_run": 0,
+      "recovery_attempts": [],
+      "recovery_skipped_known_halt_intervals": 0
+    },
+    "SOLUSDT_1h": {
+      "file": "data/history/SOLUSDT_1h.csv",
+      "sha256": "36b0a28d6cb19ef344817fad4c2560fca3415f21ec4fa5ccb6fce2ef7b1dc333",
+      "quality": {
+        "rows": 34657,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-15T01:00:00+00:00",
+        "last_close_utc": "2026-12-15T01:59:59.999000+00:00",
+        "gaps_count": 1,
+        "gap_ranges_count": 1,
+        "gap_examples": [
+          {
+            "from_open_time_ms": 1679662800000,
+            "to_open_time_ms": 1679662800000,
+            "missing_intervals_estimate": 1,
+            "known_market_halt_intervals": 1,
+            "unexplained_intervals": 0,
+            "classification": "KNOWN_MARKET_HALT",
+            "known_market_halt_ids": [
+              "binance-spot-trading-halt-2023-03-24"
+            ]
+          }
+        ],
+        "known_market_halt_gaps_count": 1,
+        "unexplained_gaps_count": 0,
+        "known_market_halt_close_time_anomalies_count": 1,
+        "unexplained_close_time_anomalies_count": 0,
+        "known_market_halt_ids": [
+          "binance-spot-trading-halt-2023-03-24"
+        ],
+        "invalid_ohlc_count": 0,
+        "invalid_ohlc_rows": [],
+        "invalid_values_count": 0,
+        "invalid_values_rows": [],
+        "misaligned_timestamps_count": 0,
+        "misaligned_timestamps": [],
+        "close_time_anomalies_count": 1,
+        "close_time_anomalies": [
+          {
+            "open_time_utc": "2023-03-24T12:00:00+00:00",
+            "open_time_ms": 1679659200000,
+            "close_time_ms": 1679661586948,
+            "expected_close_time_ms": 1679662799999,
+            "kind": "short_interval",
+            "classification": "KNOWN_MARKET_HALT",
+            "known_market_halt_ids": [
+              "binance-spot-trading-halt-2023-03-24"
+            ]
+          }
+        ],
+        "duplicate_rows_collapsed": 0,
+        "freshness_status": "CURRENT",
+        "expected_last_closed_open_ms": 1797296400000,
+        "freshness_lag_ms": 0,
+        "quality_status": "KNOWN_MARKET_HALT"
+      },
+      "new_rows_this_run": 0,
+      "recovered_rows_this_run": 0,
+      "recovery_attempts": [],
+      "recovery_skipped_known_halt_intervals": 1
+    },
+    "SOLUSDT_4h": {
+      "file": "data/history/SOLUSDT_4h.csv",
+      "sha256": "344278932e8b89d16a2b8f1109844ae00cbcfa718bced2462aef1eb86b543d66",
+      "quality": {
+        "rows": 8664,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T20:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "gaps_count": 0,
+        "gap_ranges_count": 0,
+        "gap_examples": [],
+        "known_market_halt_gaps_count": 0,
+        "unexplained_gaps_count": 0,
+        "known_market_halt_close_time_anomalies_count": 0,
+        "unexplained_close_time_anomalies_count": 0,
+        "known_market_halt_ids": [],
+        "invalid_ohlc_count": 0,
+        "invalid_ohlc_rows": [],
+        "invalid_values_count": 0,
+        "invalid_values_rows": [],
+        "misaligned_timestamps_count": 0,
+        "misaligned_timestamps": [],
+        "close_time_anomalies_count": 0,
+        "close_time_anomalies": [],
+        "duplicate_rows_collapsed": 0,
+        "freshness_status": "CURRENT",
+        "expected_last_closed_open_ms": 1797278400000,
+        "freshness_lag_ms": 0,
+        "quality_status": "HEALTHY"
+      },
+      "new_rows_this_run": 0,
+      "recovered_rows_this_run": 0,
+      "recovery_attempts": [],
+      "recovery_skipped_known_halt_intervals": 0
+    },
+    "SOLUSDT_1d": {
+      "file": "data/history/SOLUSDT_1d.csv",
+      "sha256": "26d0ea5286e21217261fe9376917c3ed8329f7d5ce4fe5ac92aed646900fd5bb",
+      "quality": {
+        "rows": 1444,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T00:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "gaps_count": 0,
+        "gap_ranges_count": 0,
+        "gap_examples": [],
+        "known_market_halt_gaps_count": 0,
+        "unexplained_gaps_count": 0,
+        "known_market_halt_close_time_anomalies_count": 0,
+        "unexplained_close_time_anomalies_count": 0,
+        "known_market_halt_ids": [],
+        "invalid_ohlc_count": 0,
+        "invalid_ohlc_rows": [],
+        "invalid_values_count": 0,
+        "invalid_values_rows": [],
+        "misaligned_timestamps_count": 0,
+        "misaligned_timestamps": [],
+        "close_time_anomalies_count": 0,
+        "close_time_anomalies": [],
+        "duplicate_rows_collapsed": 0,
+        "freshness_status": "CURRENT",
+        "expected_last_closed_open_ms": 1797206400000,
+        "freshness_lag_ms": 0,
+        "quality_status": "HEALTHY"
+      },
+      "new_rows_this_run": 0,
+      "recovered_rows_this_run": 0,
+      "recovery_attempts": [],
+      "recovery_skipped_known_halt_intervals": 0
+    }
+  }
+}
