@@ -52,3 +52,19 @@ En la rama `market-data`, comprueba `reports/data_status.md` y revisa las marcas
 Los datos OHLCV son históricos y no constituyen señales ni recomendaciones de inversión. Los cron de GitHub Actions pueden retrasarse; consulta siempre los timestamps y el estado de calidad.
 
 No se incluye una licencia de reutilización. La publicación del código no concede por sí sola permisos adicionales de uso o redistribución.
+
+
+## Motor cuantitativo de investigación (v0.1)
+
+El repositorio incluye un motor reproducible de análisis para los cuatro activos y las tres temporalidades. Consulta la especificación completa en [docs/quant-engine-v0.1.md](docs/quant-engine-v0.1.md).
+
+- 1H como temporalidad principal; 4H y 1D como confirmaciones.
+- EMA 7/25/50, RSI 14, ATR 14, soporte/resistencia y relative volume.
+- Reglas heurísticas preliminares: momentum, breakout, mean reversion y relative strength.
+- Data gate que exige hashes correctos, manifiesto consistente y datasets actuales.
+- Reinicio de indicadores después de huecos; sin velas sintéticas.
+- Stop/objetivo de referencia 1:2 y dimensionamiento ilustrativo opcional.
+
+Ejecución: descargar los archivos de la rama \`market-data\` y correr \`python3 scripts/quant_engine.py\`. El resultado JSON se guarda en \`reports/quant_analysis.json\`.
+
+**Estado:** herramienta de investigación v0.1. Las reglas todavía no están validadas mediante backtesting fuera de muestra. No incorpora comisiones, spread ni slippage, no coordina riesgo de cartera y no ejecuta órdenes.
