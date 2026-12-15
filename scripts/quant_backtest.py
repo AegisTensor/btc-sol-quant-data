@@ -182,6 +182,7 @@ def _simulate_one(
     fee_bps_per_side: float,
     half_spread_bps: float,
     slippage_bps_per_side: float,
+    signal_start_ms: int | None = None,
 ) -> dict[str, Any]:
     """Simulate one asset/strategy stream with next-open fills and cash-only sizing."""
     fee_rate = fee_bps_per_side / 10_000.0
@@ -195,7 +196,11 @@ def _simulate_one(
     expected_step = qe.TIMEFRAMES["1h"]
 
     while i < len(bars) - 1:
-        if not signals[i] or stats[i] is None:
+        if (
+            not signals[i]
+            or stats[i] is None
+            or (signal_start_ms is not None and bars[i].close_time_ms < signal_start_ms)
+        ):
             i += 1
             continue
 
@@ -423,8 +428,10 @@ def run_backtest(
     fee_bps_per_side: float = 10.0,
     half_spread_bps: float = 2.0,
     slippage_bps_per_side: float = 3.0,
+    start_time_utc: str | None = None,
+    end_time_utc: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Run independent 4-asset x 4-strategy historical simulations."""
+    """Run independent 4-asset x 4-strategy simulations inside a signal window."""
     if initial_equity_usdt <= 0:
         raise ValueError("initial_equity_usdt must be positive")
     if not 0 < risk_per_trade_pct <= 5:
@@ -433,6 +440,22 @@ def run_backtest(
         raise ValueError("cost assumptions must be non-negative")
     if fee_bps_per_side > 500 or half_spread_bps > 500 or slippage_bps_per_side > 500:
         raise ValueError("cost assumptions above 500 bps per side are not supported")
+
+    def parse_utc_ms(value: str | None, field: str) -> int | None:
+        if value is None:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError(f"{field} must be an ISO-8601 timestamp") from exc
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError(f"{field} must include an explicit UTC offset")
+        return int(parsed.astimezone(timezone.utc).timestamp() * 1000)
+
+    start_ms = parse_utc_ms(start_time_utc, "start_time_utc")
+    end_ms = parse_utc_ms(end_time_utc, "end_time_utc")
+    if start_ms is not None and end_ms is not None and start_ms > end_ms:
+        raise ValueError("start_time_utc must be <= end_time_utc")
 
     if not manifest_path.is_file():
         raise qe.DataGateError(f"Missing manifest: {manifest_path}")
@@ -472,22 +495,36 @@ def run_backtest(
             if candidate != reference:
                 raise qe.DataGateError(f"{interval}: full candle timestamps are not aligned for {symbol}")
 
-    base_bars = loaded[qe.ASSETS[0]]["1h"]
-    asof_four = _asof_indices(base_bars, loaded[qe.ASSETS[0]]["4h"])
-    asof_daily = _asof_indices(base_bars, loaded[qe.ASSETS[0]]["1d"])
-    relative_ranks = _relative_strength_ranks(
+    all_base_bars = loaded[qe.ASSETS[0]]["1h"]
+    end_index = len(all_base_bars) - 1
+    if end_ms is not None:
+        eligible_end = [
+            i for i, bar in enumerate(all_base_bars)
+            if bar.close_time_ms <= end_ms
+        ]
+        if not eligible_end:
+            raise qe.DataGateError("end_time_utc precedes the first available 1h candle")
+        end_index = eligible_end[-1]
+    base_bars = all_base_bars[:end_index + 1]
+
+    asof_four_full = _asof_indices(all_base_bars, loaded[qe.ASSETS[0]]["4h"])
+    asof_daily_full = _asof_indices(all_base_bars, loaded[qe.ASSETS[0]]["1d"])
+    relative_ranks_full = _relative_strength_ranks(
         qe.ASSETS,
         {symbol: timelines[symbol]["1h"] for symbol in qe.ASSETS},
-        len(base_bars),
+        len(all_base_bars),
     )
+    asof_four = asof_four_full[:end_index + 1]
+    asof_daily = asof_daily_full[:end_index + 1]
+    relative_ranks = relative_ranks_full[:end_index + 1]
 
     results: dict[str, dict[str, Any]] = {}
     all_trades: list[dict[str, Any]] = []
     for symbol in qe.ASSETS:
         signals = _signal_matrix(
             symbol,
-            loaded[symbol]["1h"],
-            timelines[symbol]["1h"],
+            loaded[symbol]["1h"][:end_index + 1],
+            timelines[symbol]["1h"][:end_index + 1],
             timelines[symbol]["4h"],
             timelines[symbol]["1d"],
             asof_four,
@@ -499,14 +536,15 @@ def run_backtest(
             run = _simulate_one(
                 symbol=symbol,
                 strategy=strategy,
-                bars=loaded[symbol]["1h"],
-                stats=timelines[symbol]["1h"],
+                bars=loaded[symbol]["1h"][:end_index + 1],
+                stats=timelines[symbol]["1h"][:end_index + 1],
                 signals=signals[strategy],
                 initial_equity=initial_equity_usdt,
                 risk_pct=risk_per_trade_pct,
                 fee_bps_per_side=fee_bps_per_side,
                 half_spread_bps=half_spread_bps,
                 slippage_bps_per_side=slippage_bps_per_side,
+                signal_start_ms=start_ms,
             )
             results[symbol][strategy] = _summarise_run(run)
             for trade in run["trades"]:
@@ -553,10 +591,15 @@ def run_backtest(
             math.fsum(t["net_pnl_usdt"] for t in closed), 8
         )
 
-    all_close_times = [
-        loaded[qe.ASSETS[0]][interval][-1].close_time_utc
-        for interval in qe.TIMEFRAMES
-    ]
+    end_four_index = asof_four[end_index]
+    end_daily_index = asof_daily[end_index]
+    if end_four_index < 0 or end_daily_index < 0:
+        raise qe.DataGateError("Selected end window has no closed 4h or 1d confirmation candle")
+    all_close_times = {
+        "1h": base_bars[-1].close_time_utc,
+        "4h": loaded[qe.ASSETS[0]]["4h"][end_four_index].close_time_utc,
+        "1d": loaded[qe.ASSETS[0]]["1d"][end_daily_index].close_time_utc,
+    }
     report = {
         "schema_version": 1,
         "backtest_version": BACKTEST_VERSION,
@@ -566,9 +609,11 @@ def run_backtest(
         "universe": list(qe.ASSETS),
         "period": {
             "first_1h_open_utc": base_bars[0].open_time_utc,
-            "last_closed_1h_candle_close_utc": base_bars[-1].close_time_utc,
-            "last_closed_4h_candle_close_utc": all_close_times[1],
-            "last_closed_1d_candle_close_utc": all_close_times[2],
+            "signal_window_start_utc": start_time_utc,
+            "signal_window_end_utc": end_time_utc,
+            "last_closed_1h_candle_close_utc": all_close_times["1h"],
+            "last_closed_4h_candle_close_utc": all_close_times["4h"],
+            "last_closed_1d_candle_close_utc": all_close_times["1d"],
         },
         "data_validation": source_validation,
         "configuration": {
@@ -621,6 +666,8 @@ def main() -> int:
     parser.add_argument("--fee-bps-per-side", type=float, default=10.0)
     parser.add_argument("--half-spread-bps", type=float, default=2.0)
     parser.add_argument("--slippage-bps-per-side", type=float, default=3.0)
+    parser.add_argument("--start-time-utc", type=str, default=None)
+    parser.add_argument("--end-time-utc", type=str, default=None)
     args = parser.parse_args()
 
     try:
@@ -632,6 +679,8 @@ def main() -> int:
             fee_bps_per_side=args.fee_bps_per_side,
             half_spread_bps=args.half_spread_bps,
             slippage_bps_per_side=args.slippage_bps_per_side,
+            start_time_utc=args.start_time_utc,
+            end_time_utc=args.end_time_utc,
         )
     except (qe.DataGateError, OSError, ValueError) as exc:
         print(f"BACKTEST BLOCKED: {exc}", file=sys.stderr)
