@@ -213,32 +213,37 @@ class DataGateTests(unittest.TestCase):
             with self.assertRaisesRegex(DataGateError, "blocked quality"):
                 validate_manifest_dataset(manifest, "BTCUSDT", "1h", path, bars)
 
+    def _build_full_manifest(self, root, misalign_eth_1h=False):
+        history = root / "data" / "history"
+        history.mkdir(parents=True, exist_ok=True)
+        datasets = {}
+        for symbol in ASSETS:
+            for interval in TIMEFRAMES:
+                count = 71 if (misalign_eth_1h and symbol == "ETHUSDT" and interval == "1h") else 70
+                path, bars = self._write_dataset(root, symbol, interval, count=count)
+                datasets[f"{symbol}_{interval}"] = {
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "quality": {
+                        "quality_status": "HEALTHY",
+                        "freshness_status": "CURRENT",
+                        "rows": len(bars),
+                        "last_open_utc": bars[-1].open_time_utc,
+                    },
+                }
+        manifest = {
+            "market": "Binance Spot",
+            "api_key_used": False,
+            "trading_access_used": False,
+            "datasets": datasets,
+        }
+        manifest_path = root / "data" / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        return history, manifest_path
+
     def test_full_analysis_requires_and_returns_all_four_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            history = root / "data" / "history"
-            history.mkdir(parents=True)
-            datasets = {}
-            for symbol in ASSETS:
-                for interval in TIMEFRAMES:
-                    path, bars = self._write_dataset(root, symbol, interval)
-                    datasets[f"{symbol}_{interval}"] = {
-                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                        "quality": {
-                            "quality_status": "HEALTHY",
-                            "freshness_status": "CURRENT",
-                            "rows": len(bars),
-                            "last_open_utc": bars[-1].open_time_utc,
-                        },
-                    }
-            manifest = {
-                "market": "Binance Spot",
-                "api_key_used": False,
-                "trading_access_used": False,
-                "datasets": datasets,
-            }
-            manifest_path = root / "data" / "manifest.json"
-            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            history, manifest_path = self._build_full_manifest(root)
             result = analyse(history, manifest_path)
             self.assertEqual(set(result["assets"]), set(ASSETS))
             self.assertEqual(len(result["source_validation"]), 4)
@@ -247,6 +252,23 @@ class DataGateTests(unittest.TestCase):
                 value["status"] == "NO_LONG_SETUP"
                 for value in result["assets"].values()
             ))
+
+    def test_full_analysis_blocks_cross_asset_timestamp_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history, manifest_path = self._build_full_manifest(root, misalign_eth_1h=True)
+            with self.assertRaisesRegex(DataGateError, "not aligned"):
+                analyse(history, manifest_path)
+
+    def test_loader_checks_iso_timestamps_against_epoch_milliseconds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, _ = self._write_dataset(root, "BTCUSDT", "1h")
+            text = path.read_text(encoding="utf-8")
+            text = text.replace("2024-01-01T00:00:00+00:00", "2024-01-01T00:01:00+00:00", 1)
+            path.write_text(text, encoding="utf-8")
+            with self.assertRaisesRegex(DataGateError, "does not match"):
+                load_candles(path, "BTCUSDT", "1h")
 
 
 if __name__ == "__main__":
