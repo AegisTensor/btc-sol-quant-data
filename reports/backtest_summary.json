@@ -1,0 +1,1230 @@
+{
+  "backtest_version": "0.1.0",
+  "configuration": {
+    "entry_fill": "next contiguous 1h candle open plus half-spread and adverse slippage",
+    "exit_fill": "stop/target trigger less half-spread and adverse slippage",
+    "fee_bps_per_side": 10.0,
+    "gap_through_stop": "fill at next available candle open, then apply costs",
+    "half_spread_bps_per_side": 2.0,
+    "initial_equity_per_independent_test_usdt": 10000.0,
+    "position_sizing": "1% (configurable) of each independent test's current equity; notional capped at available cash including entry fee",
+    "risk_per_trade_pct_of_current_test_equity": 1.0,
+    "same_bar_stop_and_target": "stop first (conservative OHLC ambiguity rule)",
+    "signal_timing": "signal at 1h close; entry no earlier than next contiguous 1h open",
+    "slippage_bps_per_side": 3.0,
+    "stop_distance": "max(1.5 * ATR14 on signal candle, entry fill minus prior 10-bar swing low)",
+    "take_profit": "2R"
+  },
+  "data_validation": {
+    "BTCUSDT": {
+      "1d": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [],
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "last_open_utc": "2026-12-14T00:00:00+00:00",
+        "quality_status": "HEALTHY",
+        "rows": 1444,
+        "sha256": "1c481d6a2184ffa03e69b99c44044efe89635298d992e6b9c700fc972bf6900b"
+      },
+      "1h": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [
+          "binance-spot-trading-halt-2023-03-24"
+        ],
+        "last_close_utc": "2026-12-15T02:59:59.999000+00:00",
+        "last_open_utc": "2026-12-15T02:00:00+00:00",
+        "quality_status": "KNOWN_MARKET_HALT",
+        "rows": 34658,
+        "sha256": "f78fa7f066ee735916ecc80c9d2d63729088de0e00209a5b3a15e0236d72da3c"
+      },
+      "4h": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [],
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "last_open_utc": "2026-12-14T20:00:00+00:00",
+        "quality_status": "HEALTHY",
+        "rows": 8664,
+        "sha256": "6dd9b86864d2f330dd1c293ef5b554a213be6eb348f3bc273177f26ace473536"
+      }
+    },
+    "ETHUSDT": {
+      "1d": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [],
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "last_open_utc": "2026-12-14T00:00:00+00:00",
+        "quality_status": "HEALTHY",
+        "rows": 1444,
+        "sha256": "999cb28edabe30647d7f482fcf4fbc30527e753d07da11aa4f11869c57f17800"
+      },
+      "1h": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [
+          "binance-spot-trading-halt-2023-03-24"
+        ],
+        "last_close_utc": "2026-12-15T02:59:59.999000+00:00",
+        "last_open_utc": "2026-12-15T02:00:00+00:00",
+        "quality_status": "KNOWN_MARKET_HALT",
+        "rows": 34658,
+        "sha256": "6147cbd2df75e5fd413d7cfc06a26dbd64a12bc350a636f183a1212bc5c26244"
+      },
+      "4h": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [],
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "last_open_utc": "2026-12-14T20:00:00+00:00",
+        "quality_status": "HEALTHY",
+        "rows": 8664,
+        "sha256": "2506e86d138396b28bcaf2c641d3c1a573b46050687e8f31d75bcd5ae15505cc"
+      }
+    },
+    "SOLUSDT": {
+      "1d": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [],
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "last_open_utc": "2026-12-14T00:00:00+00:00",
+        "quality_status": "HEALTHY",
+        "rows": 1444,
+        "sha256": "26d0ea5286e21217261fe9376917c3ed8329f7d5ce4fe5ac92aed646900fd5bb"
+      },
+      "1h": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [
+          "binance-spot-trading-halt-2023-03-24"
+        ],
+        "last_close_utc": "2026-12-15T02:59:59.999000+00:00",
+        "last_open_utc": "2026-12-15T02:00:00+00:00",
+        "quality_status": "KNOWN_MARKET_HALT",
+        "rows": 34658,
+        "sha256": "d30b2754eb8e7d5e06c1003623dd3f235954bc522a3a00a1dd38326da3e567f2"
+      },
+      "4h": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [],
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "last_open_utc": "2026-12-14T20:00:00+00:00",
+        "quality_status": "HEALTHY",
+        "rows": 8664,
+        "sha256": "344278932e8b89d16a2b8f1109844ae00cbcfa718bced2462aef1eb86b543d66"
+      }
+    },
+    "XRPUSDT": {
+      "1d": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [],
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "last_open_utc": "2026-12-14T00:00:00+00:00",
+        "quality_status": "HEALTHY",
+        "rows": 1444,
+        "sha256": "929558645ab157a5d0749f53d224f3667edf125af595159d183395b6cef6dcc9"
+      },
+      "1h": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [
+          "binance-spot-trading-halt-2023-03-24"
+        ],
+        "last_close_utc": "2026-12-15T02:59:59.999000+00:00",
+        "last_open_utc": "2026-12-15T02:00:00+00:00",
+        "quality_status": "KNOWN_MARKET_HALT",
+        "rows": 34658,
+        "sha256": "d138b0c3e4bdee9372e48d8ef58580fa180f25ae30cc3d84054223a957de3993"
+      },
+      "4h": {
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "freshness_status": "CURRENT",
+        "known_market_halt_ids": [],
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "last_open_utc": "2026-12-14T20:00:00+00:00",
+        "quality_status": "HEALTHY",
+        "rows": 8664,
+        "sha256": "7f2467dad5a8368eb8e81165b0833c51bdf2a904a60c1e90e0239e9b72e8d311"
+      }
+    }
+  },
+  "engine_version_tested": "0.1.0",
+  "generated_at_utc": "2026-12-15T03:57:17.484986+00:00",
+  "limitations": [
+    "Each asset/strategy pair is an independent simulation with its own starting equity; results must not be added as if they were one portfolio.",
+    "The cross-asset strategy totals are trade-weighted diagnostics only and do not model simultaneous portfolio exposure or correlated risk.",
+    "The fee, half-spread, and slippage inputs are explicit assumptions, not a statement of the user's actual Binance fee tier or observed execution quality.",
+    "Liquidity, market impact beyond the slippage assumption, exchange minimum notional/quantity filters, latency, partial fills, and rejected orders are not modelled.",
+    "Signals are fixed v0.1 heuristics; the report does not optimize parameters or prove future profitability.",
+    "OHLC data cannot reveal intrabar ordering; simultaneous stop/target touches are conservatively counted as stop exits.",
+    "Open positions at the end of the dataset are marked to market and excluded from closed-trade metrics.",
+    "This is a historical research simulation, not an order instruction; no API keys, account permissions, or trading endpoints are used."
+  ],
+  "market": "Binance Spot",
+  "period": {
+    "first_1h_open_utc": "2023-01-01T00:00:00+00:00",
+    "last_closed_1d_candle_close_utc": "2026-12-14T23:59:59.999000+00:00",
+    "last_closed_1h_candle_close_utc": "2026-12-15T02:59:59.999000+00:00",
+    "last_closed_4h_candle_close_utc": "2026-12-14T23:59:59.999000+00:00"
+  },
+  "results_by_asset_and_strategy": {
+    "BTCUSDT": {
+      "breakout": {
+        "average_holding_hours": 72.3372,
+        "average_losing_net_r": -1.136184,
+        "average_winning_net_r": 1.856384,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 60.8636,
+            "average_losing_net_r": -1.115961,
+            "average_winning_net_r": 1.846188,
+            "expectancy_net_r": 0.095827,
+            "max_consecutive_losses": 5,
+            "net_pnl_usdt": 163.05514937,
+            "profit_factor": 1.114162,
+            "trade_count": 22,
+            "win_rate_pct": 40.9091
+          },
+          "2024": {
+            "average_holding_hours": 66.0571,
+            "average_losing_net_r": -1.127284,
+            "average_winning_net_r": 1.89917,
+            "expectancy_net_r": -0.003173,
+            "max_consecutive_losses": 7,
+            "net_pnl_usdt": -49.05053402,
+            "profit_factor": 0.980738,
+            "trade_count": 35,
+            "win_rate_pct": 37.1429
+          },
+          "2025": {
+            "average_holding_hours": 64.8182,
+            "average_losing_net_r": -1.149656,
+            "average_winning_net_r": 1.807522,
+            "expectancy_net_r": 0.060099,
+            "max_consecutive_losses": 4,
+            "net_pnl_usdt": 161.25011499,
+            "profit_factor": 1.110312,
+            "trade_count": 22,
+            "win_rate_pct": 40.9091
+          },
+          "2026": {
+            "average_holding_hours": 163.4286,
+            "average_losing_net_r": -1.183439,
+            "average_winning_net_r": 1.83169,
+            "expectancy_net_r": -0.752707,
+            "max_consecutive_losses": 4,
+            "net_pnl_usdt": -481.46369576,
+            "profit_factor": 0.272466,
+            "trade_count": 7,
+            "win_rate_pct": 14.2857
+          }
+        },
+        "expectancy_net_r": -0.02267,
+        "final_equity_usdt": 9793.79103457,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 7,
+        "max_drawdown_on_closed_trades_pct": 14.399348,
+        "net_pnl_usdt": -206.20896543,
+        "open_position": null,
+        "profit_factor": 0.966186,
+        "return_on_initial_equity_pct": -2.06209,
+        "trade_count": 86,
+        "win_rate_pct": 37.2093
+      },
+      "mean_reversion": {
+        "average_holding_hours": 18.4342,
+        "average_losing_net_r": -1.28002,
+        "average_winning_net_r": 1.713462,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 18.5294,
+            "average_losing_net_r": -1.329506,
+            "average_winning_net_r": 1.670622,
+            "expectancy_net_r": -0.447115,
+            "max_consecutive_losses": 4,
+            "net_pnl_usdt": -630.14714875,
+            "profit_factor": 0.507373,
+            "trade_count": 17,
+            "win_rate_pct": 29.4118
+          },
+          "2024": {
+            "average_holding_hours": 10.85,
+            "average_losing_net_r": -1.237828,
+            "average_winning_net_r": 1.776142,
+            "expectancy_net_r": -0.484336,
+            "max_consecutive_losses": 4,
+            "net_pnl_usdt": -772.31451848,
+            "profit_factor": 0.497789,
+            "trade_count": 20,
+            "win_rate_pct": 25.0
+          },
+          "2025": {
+            "average_holding_hours": 24.5294,
+            "average_losing_net_r": -1.279706,
+            "average_winning_net_r": 1.717545,
+            "expectancy_net_r": -0.574471,
+            "max_consecutive_losses": 4,
+            "net_pnl_usdt": -701.21930026,
+            "profit_factor": 0.414718,
+            "trade_count": 17,
+            "win_rate_pct": 23.5294
+          },
+          "2026": {
+            "average_holding_hours": 20.5455,
+            "average_losing_net_r": -1.282716,
+            "average_winning_net_r": 1.694206,
+            "expectancy_net_r": -0.470828,
+            "max_consecutive_losses": 7,
+            "net_pnl_usdt": -668.06085938,
+            "profit_factor": 0.488199,
+            "trade_count": 22,
+            "win_rate_pct": 27.2727
+          }
+        },
+        "expectancy_net_r": -0.492262,
+        "final_equity_usdt": 7228.25817313,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 9,
+        "max_drawdown_on_closed_trades_pct": 28.19987,
+        "net_pnl_usdt": -2771.74182687,
+        "open_position": null,
+        "profit_factor": 0.479034,
+        "return_on_initial_equity_pct": -27.717418,
+        "trade_count": 76,
+        "win_rate_pct": 26.3158
+      },
+      "momentum": {
+        "average_holding_hours": 66.5638,
+        "average_losing_net_r": -1.167961,
+        "average_winning_net_r": 1.843211,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 61.0152,
+            "average_losing_net_r": -1.175214,
+            "average_winning_net_r": 1.860204,
+            "expectancy_net_r": -0.163408,
+            "max_consecutive_losses": 11,
+            "net_pnl_usdt": -749.56193297,
+            "profit_factor": 0.835062,
+            "trade_count": 66,
+            "win_rate_pct": 33.3333
+          },
+          "2024": {
+            "average_holding_hours": 66.9444,
+            "average_losing_net_r": -1.148558,
+            "average_winning_net_r": 1.875329,
+            "expectancy_net_r": 0.069396,
+            "max_consecutive_losses": 8,
+            "net_pnl_usdt": 524.56843788,
+            "profit_factor": 1.116197,
+            "trade_count": 72,
+            "win_rate_pct": 40.2778
+          },
+          "2025": {
+            "average_holding_hours": 59.0968,
+            "average_losing_net_r": -1.160702,
+            "average_winning_net_r": 1.798458,
+            "expectancy_net_r": -0.253863,
+            "max_consecutive_losses": 6,
+            "net_pnl_usdt": -1494.62120803,
+            "profit_factor": 0.66631,
+            "trade_count": 62,
+            "win_rate_pct": 30.6452
+          },
+          "2026": {
+            "average_holding_hours": 85.2093,
+            "average_losing_net_r": -1.19649,
+            "average_winning_net_r": 1.810714,
+            "expectancy_net_r": -0.2174,
+            "max_consecutive_losses": 8,
+            "net_pnl_usdt": -657.08917706,
+            "profit_factor": 0.756027,
+            "trade_count": 43,
+            "win_rate_pct": 32.5581
+          }
+        },
+        "expectancy_net_r": -0.127062,
+        "final_equity_usdt": 7623.29611982,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 11,
+        "max_drawdown_on_closed_trades_pct": 27.140148,
+        "net_pnl_usdt": -2376.70388018,
+        "open_position": null,
+        "profit_factor": 0.853573,
+        "return_on_initial_equity_pct": -23.767039,
+        "trade_count": 243,
+        "win_rate_pct": 34.5679
+      },
+      "relative_strength": {
+        "average_holding_hours": 36.8929,
+        "average_losing_net_r": -1.195921,
+        "average_winning_net_r": 1.796355,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 28.3235,
+            "average_losing_net_r": -1.188279,
+            "average_winning_net_r": 1.805506,
+            "expectancy_net_r": 0.132508,
+            "max_consecutive_losses": 5,
+            "net_pnl_usdt": 491.84446408,
+            "profit_factor": 1.232793,
+            "trade_count": 34,
+            "win_rate_pct": 44.1176
+          },
+          "2024": {
+            "average_holding_hours": 49.9444,
+            "average_losing_net_r": -1.177396,
+            "average_winning_net_r": 1.854787,
+            "expectancy_net_r": 0.170241,
+            "max_consecutive_losses": 4,
+            "net_pnl_usdt": 714.33856073,
+            "profit_factor": 1.287913,
+            "trade_count": 36,
+            "win_rate_pct": 44.4444
+          },
+          "2025": {
+            "average_holding_hours": 30.2692,
+            "average_losing_net_r": -1.213919,
+            "average_winning_net_r": 1.703701,
+            "expectancy_net_r": -0.31619,
+            "max_consecutive_losses": 8,
+            "net_pnl_usdt": -826.6148032,
+            "profit_factor": 0.604709,
+            "trade_count": 26,
+            "win_rate_pct": 30.7692
+          },
+          "2026": {
+            "average_holding_hours": 36.5,
+            "average_losing_net_r": -1.213353,
+            "average_winning_net_r": 1.730161,
+            "expectancy_net_r": -0.293505,
+            "max_consecutive_losses": 4,
+            "net_pnl_usdt": -553.57883824,
+            "profit_factor": 0.573842,
+            "trade_count": 16,
+            "win_rate_pct": 31.25
+          }
+        },
+        "expectancy_net_r": -0.020384,
+        "final_equity_usdt": 9825.98938336,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 8,
+        "max_drawdown_on_closed_trades_pct": 17.505473,
+        "net_pnl_usdt": -174.01061664,
+        "open_position": null,
+        "profit_factor": 0.978205,
+        "return_on_initial_equity_pct": -1.740106,
+        "trade_count": 112,
+        "win_rate_pct": 39.2857
+      }
+    },
+    "ETHUSDT": {
+      "breakout": {
+        "average_holding_hours": 68.5833,
+        "average_losing_net_r": -1.091247,
+        "average_winning_net_r": 1.897953,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 65.1667,
+            "average_losing_net_r": -1.086822,
+            "average_winning_net_r": 1.873124,
+            "expectancy_net_r": 0.064268,
+            "max_consecutive_losses": 4,
+            "net_pnl_usdt": 97.47147885,
+            "profit_factor": 1.079549,
+            "trade_count": 18,
+            "win_rate_pct": 38.8889
+          },
+          "2024": {
+            "average_holding_hours": 71.32,
+            "average_losing_net_r": -1.077896,
+            "average_winning_net_r": 1.908484,
+            "expectancy_net_r": 0.116656,
+            "max_consecutive_losses": 5,
+            "net_pnl_usdt": 271.01126763,
+            "profit_factor": 1.159116,
+            "trade_count": 25,
+            "win_rate_pct": 40.0
+          },
+          "2025": {
+            "average_holding_hours": 52.5294,
+            "average_losing_net_r": -1.086672,
+            "average_winning_net_r": 1.911181,
+            "expectancy_net_r": -0.028606,
+            "max_consecutive_losses": 5,
+            "net_pnl_usdt": -68.20472936,
+            "profit_factor": 0.94435,
+            "trade_count": 17,
+            "win_rate_pct": 35.2941
+          },
+          "2026": {
+            "average_holding_hours": 90.75,
+            "average_losing_net_r": -1.121174,
+            "average_winning_net_r": 1.89251,
+            "expectancy_net_r": -0.618893,
+            "max_consecutive_losses": 6,
+            "net_pnl_usdt": -731.53027622,
+            "profit_factor": 0.334962,
+            "trade_count": 12,
+            "win_rate_pct": 16.6667
+          }
+        },
+        "expectancy_net_r": -0.053331,
+        "final_equity_usdt": 9568.74774089,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 7,
+        "max_drawdown_on_closed_trades_pct": 12.491068,
+        "net_pnl_usdt": -431.25225911,
+        "open_position": null,
+        "profit_factor": 0.917921,
+        "return_on_initial_equity_pct": -4.312523,
+        "trade_count": 72,
+        "win_rate_pct": 34.7222
+      },
+      "mean_reversion": {
+        "average_holding_hours": 16.1167,
+        "average_losing_net_r": -1.201803,
+        "average_winning_net_r": 1.735742,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 17.9375,
+            "average_losing_net_r": -1.255876,
+            "average_winning_net_r": 1.716137,
+            "expectancy_net_r": 0.044379,
+            "max_consecutive_losses": 4,
+            "net_pnl_usdt": 50.40794353,
+            "profit_factor": 1.049605,
+            "trade_count": 16,
+            "win_rate_pct": 43.75
+          },
+          "2024": {
+            "average_holding_hours": 16.4545,
+            "average_losing_net_r": -1.177647,
+            "average_winning_net_r": null,
+            "expectancy_net_r": -1.177647,
+            "max_consecutive_losses": 11,
+            "net_pnl_usdt": -1227.58391486,
+            "profit_factor": 0.0,
+            "trade_count": 11,
+            "win_rate_pct": 0.0
+          },
+          "2025": {
+            "average_holding_hours": 13.3636,
+            "average_losing_net_r": -1.144543,
+            "average_winning_net_r": 1.790022,
+            "expectancy_net_r": -0.877765,
+            "max_consecutive_losses": 7,
+            "net_pnl_usdt": -818.6000959,
+            "profit_factor": 0.157139,
+            "trade_count": 11,
+            "win_rate_pct": 9.0909
+          },
+          "2026": {
+            "average_holding_hours": 16.0,
+            "average_losing_net_r": -1.220311,
+            "average_winning_net_r": 1.763394,
+            "expectancy_net_r": -0.813442,
+            "max_consecutive_losses": 10,
+            "net_pnl_usdt": -1297.71971359,
+            "profit_factor": 0.217213,
+            "trade_count": 22,
+            "win_rate_pct": 13.6364
+          }
+        },
+        "expectancy_net_r": -0.663253,
+        "final_equity_usdt": 6706.50421917,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 17,
+        "max_drawdown_on_closed_trades_pct": 34.807674,
+        "net_pnl_usdt": -3293.49578083,
+        "open_position": null,
+        "profit_factor": 0.324106,
+        "return_on_initial_equity_pct": -32.934958,
+        "trade_count": 60,
+        "win_rate_pct": 18.3333
+      },
+      "momentum": {
+        "average_holding_hours": 56.4494,
+        "average_losing_net_r": -1.119996,
+        "average_winning_net_r": 1.867014,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 62.4068,
+            "average_losing_net_r": -1.130577,
+            "average_winning_net_r": 1.835673,
+            "expectancy_net_r": -0.074793,
+            "max_consecutive_losses": 7,
+            "net_pnl_usdt": -474.52047451,
+            "profit_factor": 0.883082,
+            "trade_count": 59,
+            "win_rate_pct": 35.5932
+          },
+          "2024": {
+            "average_holding_hours": 89.7455,
+            "average_losing_net_r": -1.101947,
+            "average_winning_net_r": 1.902662,
+            "expectancy_net_r": 0.154526,
+            "max_consecutive_losses": 6,
+            "net_pnl_usdt": 847.91053086,
+            "profit_factor": 1.243374,
+            "trade_count": 55,
+            "win_rate_pct": 41.8182
+          },
+          "2025": {
+            "average_holding_hours": 34.3836,
+            "average_losing_net_r": -1.106605,
+            "average_winning_net_r": 1.887162,
+            "expectancy_net_r": -0.122353,
+            "max_consecutive_losses": 7,
+            "net_pnl_usdt": -948.91259018,
+            "profit_factor": 0.826047,
+            "trade_count": 73,
+            "win_rate_pct": 32.8767
+          },
+          "2026": {
+            "average_holding_hours": 46.9167,
+            "average_losing_net_r": -1.140786,
+            "average_winning_net_r": 1.834748,
+            "expectancy_net_r": -0.148942,
+            "max_consecutive_losses": 8,
+            "net_pnl_usdt": -859.29235822,
+            "profit_factor": 0.795337,
+            "trade_count": 60,
+            "win_rate_pct": 33.3333
+          }
+        },
+        "expectancy_net_r": -0.055798,
+        "final_equity_usdt": 8565.18510795,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 8,
+        "max_drawdown_on_closed_trades_pct": 21.013661,
+        "net_pnl_usdt": -1434.81489205,
+        "open_position": null,
+        "profit_factor": 0.916562,
+        "return_on_initial_equity_pct": -14.348149,
+        "trade_count": 247,
+        "win_rate_pct": 35.6275
+      },
+      "relative_strength": {
+        "average_holding_hours": 53.4787,
+        "average_losing_net_r": -1.124398,
+        "average_winning_net_r": 1.883345,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 73.4211,
+            "average_losing_net_r": -1.135153,
+            "average_winning_net_r": 1.858306,
+            "expectancy_net_r": -0.347401,
+            "max_consecutive_losses": 6,
+            "net_pnl_usdt": -590.7510839,
+            "profit_factor": 0.594928,
+            "trade_count": 19,
+            "win_rate_pct": 26.3158
+          },
+          "2024": {
+            "average_holding_hours": 72.68,
+            "average_losing_net_r": -1.098203,
+            "average_winning_net_r": 1.902631,
+            "expectancy_net_r": 0.102131,
+            "max_consecutive_losses": 7,
+            "net_pnl_usdt": 217.29872171,
+            "profit_factor": 1.135097,
+            "trade_count": 25,
+            "win_rate_pct": 40.0
+          },
+          "2025": {
+            "average_holding_hours": 35.2,
+            "average_losing_net_r": -1.101344,
+            "average_winning_net_r": 1.900318,
+            "expectancy_net_r": -0.000735,
+            "max_consecutive_losses": 9,
+            "net_pnl_usdt": -32.14116058,
+            "profit_factor": 0.983571,
+            "trade_count": 30,
+            "win_rate_pct": 36.6667
+          },
+          "2026": {
+            "average_holding_hours": 37.95,
+            "average_losing_net_r": -1.16442,
+            "average_winning_net_r": 1.798557,
+            "expectancy_net_r": -0.719973,
+            "max_consecutive_losses": 11,
+            "net_pnl_usdt": -1268.06374098,
+            "profit_factor": 0.268379,
+            "trade_count": 20,
+            "win_rate_pct": 15.0
+          }
+        },
+        "expectancy_net_r": -0.196477,
+        "final_equity_usdt": 8326.34273625,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 11,
+        "max_drawdown_on_closed_trades_pct": 18.233332,
+        "net_pnl_usdt": -1673.65726375,
+        "open_position": null,
+        "profit_factor": 0.752289,
+        "return_on_initial_equity_pct": -16.736573,
+        "trade_count": 94,
+        "win_rate_pct": 30.8511
+      }
+    },
+    "SOLUSDT": {
+      "breakout": {
+        "average_holding_hours": 57.6353,
+        "average_losing_net_r": -1.061811,
+        "average_winning_net_r": 1.929507,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 65.8696,
+            "average_losing_net_r": -1.066515,
+            "average_winning_net_r": 1.957234,
+            "expectancy_net_r": 0.379626,
+            "max_consecutive_losses": 5,
+            "net_pnl_usdt": 882.22655261,
+            "profit_factor": 1.689216,
+            "trade_count": 23,
+            "win_rate_pct": 47.8261
+          },
+          "2024": {
+            "average_holding_hours": 69.9231,
+            "average_losing_net_r": -1.051473,
+            "average_winning_net_r": 1.93293,
+            "expectancy_net_r": -0.24798,
+            "max_consecutive_losses": 9,
+            "net_pnl_usdt": -703.43053011,
+            "profit_factor": 0.665613,
+            "trade_count": 26,
+            "win_rate_pct": 26.9231
+          },
+          "2025": {
+            "average_holding_hours": 47.2083,
+            "average_losing_net_r": -1.065491,
+            "average_winning_net_r": 1.932241,
+            "expectancy_net_r": -0.191153,
+            "max_consecutive_losses": 4,
+            "net_pnl_usdt": -478.39263689,
+            "profit_factor": 0.735918,
+            "trade_count": 24,
+            "win_rate_pct": 29.1667
+          },
+          "2026": {
+            "average_holding_hours": 36.0833,
+            "average_losing_net_r": -1.074713,
+            "average_winning_net_r": 1.871491,
+            "expectancy_net_r": 0.398389,
+            "max_consecutive_losses": 2,
+            "net_pnl_usdt": 432.42443777,
+            "profit_factor": 1.660897,
+            "trade_count": 12,
+            "win_rate_pct": 50.0
+          }
+        },
+        "expectancy_net_r": 0.02914,
+        "final_equity_usdt": 10132.82782338,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 9,
+        "max_drawdown_on_closed_trades_pct": 12.720965,
+        "net_pnl_usdt": 132.82782338,
+        "open_position": null,
+        "profit_factor": 1.022707,
+        "return_on_initial_equity_pct": 1.328278,
+        "trade_count": 85,
+        "win_rate_pct": 36.4706
+      },
+      "mean_reversion": {
+        "average_holding_hours": 14.4667,
+        "average_losing_net_r": -1.153089,
+        "average_winning_net_r": 1.83255,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 7.0,
+            "average_losing_net_r": -1.130801,
+            "average_winning_net_r": null,
+            "expectancy_net_r": -1.130801,
+            "max_consecutive_losses": 6,
+            "net_pnl_usdt": -659.58955531,
+            "profit_factor": 0.0,
+            "trade_count": 6,
+            "win_rate_pct": 0.0
+          },
+          "2024": {
+            "average_holding_hours": 13.8182,
+            "average_losing_net_r": -1.130361,
+            "average_winning_net_r": 1.872305,
+            "expectancy_net_r": 0.507457,
+            "max_consecutive_losses": 3,
+            "net_pnl_usdt": 522.77676989,
+            "profit_factor": 1.926506,
+            "trade_count": 11,
+            "win_rate_pct": 54.5455
+          },
+          "2025": {
+            "average_holding_hours": 16.0769,
+            "average_losing_net_r": -1.142109,
+            "average_winning_net_r": 1.881274,
+            "expectancy_net_r": -0.444405,
+            "max_consecutive_losses": 6,
+            "net_pnl_usdt": -564.67432704,
+            "profit_factor": 0.483201,
+            "trade_count": 13,
+            "win_rate_pct": 23.0769
+          },
+          "2026": {
+            "average_holding_hours": 16.5333,
+            "average_losing_net_r": -1.192773,
+            "average_winning_net_r": 1.768434,
+            "expectancy_net_r": -0.00829,
+            "max_consecutive_losses": 2,
+            "net_pnl_usdt": -78.71813913,
+            "profit_factor": 0.9205,
+            "trade_count": 15,
+            "win_rate_pct": 40.0
+          }
+        },
+        "expectancy_net_r": -0.157876,
+        "final_equity_usdt": 9219.7947484,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 8,
+        "max_drawdown_on_closed_trades_pct": 10.458723,
+        "net_pnl_usdt": -780.2052516,
+        "open_position": null,
+        "profit_factor": 0.764049,
+        "return_on_initial_equity_pct": -7.802053,
+        "trade_count": 45,
+        "win_rate_pct": 33.3333
+      },
+      "momentum": {
+        "average_holding_hours": 50.6107,
+        "average_losing_net_r": -1.083741,
+        "average_winning_net_r": 1.902245,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 49.1695,
+            "average_losing_net_r": -1.071577,
+            "average_winning_net_r": 1.933556,
+            "expectancy_net_r": 0.252719,
+            "max_consecutive_losses": 12,
+            "net_pnl_usdt": 1530.2964068,
+            "profit_factor": 1.435214,
+            "trade_count": 59,
+            "win_rate_pct": 44.0678
+          },
+          "2024": {
+            "average_holding_hours": 55.4024,
+            "average_losing_net_r": -1.067994,
+            "average_winning_net_r": 1.909758,
+            "expectancy_net_r": 0.057741,
+            "max_consecutive_losses": 8,
+            "net_pnl_usdt": 456.5316319,
+            "profit_factor": 1.070673,
+            "trade_count": 82,
+            "win_rate_pct": 37.8049
+          },
+          "2025": {
+            "average_holding_hours": 49.125,
+            "average_losing_net_r": -1.077012,
+            "average_winning_net_r": 1.909557,
+            "expectancy_net_r": -0.050378,
+            "max_consecutive_losses": 6,
+            "net_pnl_usdt": -454.59805286,
+            "profit_factor": 0.916673,
+            "trade_count": 64,
+            "win_rate_pct": 34.375
+          },
+          "2026": {
+            "average_holding_hours": 46.8772,
+            "average_losing_net_r": -1.122877,
+            "average_winning_net_r": 1.838673,
+            "expectancy_net_r": -0.135694,
+            "max_consecutive_losses": 9,
+            "net_pnl_usdt": -960.64295501,
+            "profit_factor": 0.800448,
+            "trade_count": 57,
+            "win_rate_pct": 33.3333
+          }
+        },
+        "expectancy_net_r": 0.033154,
+        "final_equity_usdt": 10571.58703083,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 12,
+        "max_drawdown_on_closed_trades_pct": 17.399693,
+        "net_pnl_usdt": 571.58703083,
+        "open_position": null,
+        "profit_factor": 1.028233,
+        "return_on_initial_equity_pct": 5.71587,
+        "trade_count": 262,
+        "win_rate_pct": 37.4046
+      },
+      "relative_strength": {
+        "average_holding_hours": 51.4696,
+        "average_losing_net_r": -1.068596,
+        "average_winning_net_r": 1.924348,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 32.8571,
+            "average_losing_net_r": -1.069264,
+            "average_winning_net_r": 1.931041,
+            "expectancy_net_r": 0.277812,
+            "max_consecutive_losses": 5,
+            "net_pnl_usdt": 1394.20091288,
+            "profit_factor": 1.45373,
+            "trade_count": 49,
+            "win_rate_pct": 44.898
+          },
+          "2024": {
+            "average_holding_hours": 58.7105,
+            "average_losing_net_r": -1.065112,
+            "average_winning_net_r": 1.922331,
+            "expectancy_net_r": -0.043092,
+            "max_consecutive_losses": 7,
+            "net_pnl_usdt": -227.5969762,
+            "profit_factor": 0.922727,
+            "trade_count": 38,
+            "win_rate_pct": 34.2105
+          },
+          "2025": {
+            "average_holding_hours": 47.9565,
+            "average_losing_net_r": -1.071797,
+            "average_winning_net_r": 1.903629,
+            "expectancy_net_r": -0.166232,
+            "max_consecutive_losses": 4,
+            "net_pnl_usdt": -442.28436896,
+            "profit_factor": 0.761962,
+            "trade_count": 23,
+            "win_rate_pct": 30.4348
+          },
+          "2026": {
+            "average_holding_hours": 195.0,
+            "average_losing_net_r": -1.074533,
+            "average_winning_net_r": 1.936352,
+            "expectancy_net_r": 0.129821,
+            "max_consecutive_losses": 2,
+            "net_pnl_usdt": 63.96057896,
+            "profit_factor": 1.184671,
+            "trade_count": 5,
+            "win_rate_pct": 40.0
+          }
+        },
+        "expectancy_net_r": 0.076531,
+        "final_equity_usdt": 10788.28014669,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 7,
+        "max_drawdown_on_closed_trades_pct": 10.264669,
+        "net_pnl_usdt": 788.28014669,
+        "open_position": null,
+        "profit_factor": 1.095869,
+        "return_on_initial_equity_pct": 7.882801,
+        "trade_count": 115,
+        "win_rate_pct": 38.2609
+      }
+    },
+    "XRPUSDT": {
+      "breakout": {
+        "average_holding_hours": 45.6316,
+        "average_losing_net_r": -1.076806,
+        "average_winning_net_r": 1.926923,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 24.5333,
+            "average_losing_net_r": -1.088515,
+            "average_winning_net_r": 1.912964,
+            "expectancy_net_r": 0.712372,
+            "max_consecutive_losses": 3,
+            "net_pnl_usdt": 1105.67428451,
+            "profit_factor": 2.538627,
+            "trade_count": 15,
+            "win_rate_pct": 60.0
+          },
+          "2024": {
+            "average_holding_hours": 58.0526,
+            "average_losing_net_r": -1.07149,
+            "average_winning_net_r": 1.961164,
+            "expectancy_net_r": -0.11381,
+            "max_consecutive_losses": 8,
+            "net_pnl_usdt": -258.12217148,
+            "profit_factor": 0.827866,
+            "trade_count": 19,
+            "win_rate_pct": 31.5789
+          },
+          "2025": {
+            "average_holding_hours": 49.0625,
+            "average_losing_net_r": -1.070534,
+            "average_winning_net_r": 1.915227,
+            "expectancy_net_r": 0.235736,
+            "max_consecutive_losses": 3,
+            "net_pnl_usdt": 396.84212969,
+            "profit_factor": 1.371245,
+            "trade_count": 16,
+            "win_rate_pct": 43.75
+          },
+          "2026": {
+            "average_holding_hours": 49.2857,
+            "average_losing_net_r": -1.086019,
+            "average_winning_net_r": 1.928982,
+            "expectancy_net_r": -0.655305,
+            "max_consecutive_losses": 3,
+            "net_pnl_usdt": -509.94867068,
+            "profit_factor": 0.291526,
+            "trade_count": 7,
+            "win_rate_pct": 14.2857
+          }
+        },
+        "expectancy_net_r": 0.135225,
+        "final_equity_usdt": 10734.44557203,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 9,
+        "max_drawdown_on_closed_trades_pct": 10.605404,
+        "net_pnl_usdt": 734.44557203,
+        "open_position": null,
+        "profit_factor": 1.183296,
+        "return_on_initial_equity_pct": 7.344456,
+        "trade_count": 57,
+        "win_rate_pct": 40.3509
+      },
+      "mean_reversion": {
+        "average_holding_hours": 17.4545,
+        "average_losing_net_r": -1.185315,
+        "average_winning_net_r": 1.818722,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 4.0,
+            "average_losing_net_r": -1.167619,
+            "average_winning_net_r": null,
+            "expectancy_net_r": -1.167619,
+            "max_consecutive_losses": 3,
+            "net_pnl_usdt": -338.09321725,
+            "profit_factor": 0.0,
+            "trade_count": 3,
+            "win_rate_pct": 0.0
+          },
+          "2024": {
+            "average_holding_hours": 22.0,
+            "average_losing_net_r": -1.14621,
+            "average_winning_net_r": 1.865988,
+            "expectancy_net_r": 0.661109,
+            "max_consecutive_losses": 2,
+            "net_pnl_usdt": 318.23713945,
+            "profit_factor": 2.445059,
+            "trade_count": 5,
+            "win_rate_pct": 60.0
+          },
+          "2025": {
+            "average_holding_hours": 11.4545,
+            "average_losing_net_r": -1.172865,
+            "average_winning_net_r": 1.755708,
+            "expectancy_net_r": -0.906631,
+            "max_consecutive_losses": 9,
+            "net_pnl_usdt": -954.58361191,
+            "profit_factor": 0.141699,
+            "trade_count": 11,
+            "win_rate_pct": 9.0909
+          },
+          "2026": {
+            "average_holding_hours": 23.4286,
+            "average_losing_net_r": -1.210895,
+            "average_winning_net_r": 1.799026,
+            "expectancy_net_r": -0.350918,
+            "max_consecutive_losses": 5,
+            "net_pnl_usdt": -427.40307499,
+            "profit_factor": 0.579594,
+            "trade_count": 14,
+            "win_rate_pct": 28.5714
+          }
+        },
+        "expectancy_net_r": -0.457064,
+        "final_equity_usdt": 8598.1572353,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 9,
+        "max_drawdown_on_closed_trades_pct": 15.891497,
+        "net_pnl_usdt": -1401.8427647,
+        "open_position": null,
+        "profit_factor": 0.478314,
+        "return_on_initial_equity_pct": -14.018428,
+        "trade_count": 33,
+        "win_rate_pct": 24.2424
+      },
+      "momentum": {
+        "average_holding_hours": 51.4487,
+        "average_losing_net_r": -1.102213,
+        "average_winning_net_r": 1.904976,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 47.7101,
+            "average_losing_net_r": -1.103248,
+            "average_winning_net_r": 1.886745,
+            "expectancy_net_r": -0.106584,
+            "max_consecutive_losses": 7,
+            "net_pnl_usdt": -745.25269948,
+            "profit_factor": 0.848808,
+            "trade_count": 69,
+            "win_rate_pct": 33.3333
+          },
+          "2024": {
+            "average_holding_hours": 71.931,
+            "average_losing_net_r": -1.094521,
+            "average_winning_net_r": 1.926723,
+            "expectancy_net_r": 0.31192,
+            "max_consecutive_losses": 9,
+            "net_pnl_usdt": 1853.20474813,
+            "profit_factor": 1.580014,
+            "trade_count": 58,
+            "win_rate_pct": 46.5517
+          },
+          "2025": {
+            "average_holding_hours": 41.0441,
+            "average_losing_net_r": -1.095238,
+            "average_winning_net_r": 1.896635,
+            "expectancy_net_r": -0.215276,
+            "max_consecutive_losses": 8,
+            "net_pnl_usdt": -1551.51609229,
+            "profit_factor": 0.715308,
+            "trade_count": 68,
+            "win_rate_pct": 29.4118
+          },
+          "2026": {
+            "average_holding_hours": 45.7436,
+            "average_losing_net_r": -1.122431,
+            "average_winning_net_r": 1.9049,
+            "expectancy_net_r": -0.11332,
+            "max_consecutive_losses": 8,
+            "net_pnl_usdt": -441.80533936,
+            "profit_factor": 0.840752,
+            "trade_count": 39,
+            "win_rate_pct": 33.3333
+          }
+        },
+        "expectancy_net_r": -0.035561,
+        "final_equity_usdt": 9114.630617,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 9,
+        "max_drawdown_on_closed_trades_pct": 22.07349,
+        "net_pnl_usdt": -885.369383,
+        "open_position": null,
+        "profit_factor": 0.945844,
+        "return_on_initial_equity_pct": -8.853694,
+        "trade_count": 234,
+        "win_rate_pct": 35.4701
+      },
+      "relative_strength": {
+        "average_holding_hours": 39.2697,
+        "average_losing_net_r": -1.082968,
+        "average_winning_net_r": 1.924163,
+        "by_entry_year": {
+          "2023": {
+            "average_holding_hours": 34.52,
+            "average_losing_net_r": -1.085304,
+            "average_winning_net_r": 1.904706,
+            "expectancy_net_r": 0.1107,
+            "max_consecutive_losses": 3,
+            "net_pnl_usdt": 253.06872667,
+            "profit_factor": 1.155547,
+            "trade_count": 25,
+            "win_rate_pct": 40.0
+          },
+          "2024": {
+            "average_holding_hours": 38.8235,
+            "average_losing_net_r": -1.06755,
+            "average_winning_net_r": 1.934619,
+            "expectancy_net_r": 0.168637,
+            "max_consecutive_losses": 7,
+            "net_pnl_usdt": 564.54233232,
+            "profit_factor": 1.264464,
+            "trade_count": 34,
+            "win_rate_pct": 41.1765
+          },
+          "2025": {
+            "average_holding_hours": 51.2778,
+            "average_losing_net_r": -1.082245,
+            "average_winning_net_r": 1.936832,
+            "expectancy_net_r": -0.075886,
+            "max_consecutive_losses": 5,
+            "net_pnl_usdt": -166.17325411,
+            "profit_factor": 0.883648,
+            "trade_count": 18,
+            "win_rate_pct": 33.3333
+          },
+          "2026": {
+            "average_holding_hours": 32.4167,
+            "average_losing_net_r": -1.111164,
+            "average_winning_net_r": 1.910248,
+            "expectancy_net_r": -0.607596,
+            "max_consecutive_losses": 7,
+            "net_pnl_usdt": -739.89722783,
+            "profit_factor": 0.33951,
+            "trade_count": 12,
+            "win_rate_pct": 16.6667
+          }
+        },
+        "expectancy_net_r": -0.001752,
+        "final_equity_usdt": 9911.54057705,
+        "initial_equity_usdt": 10000.0,
+        "max_consecutive_losses": 12,
+        "max_drawdown_on_closed_trades_pct": 12.493182,
+        "net_pnl_usdt": -88.45942295,
+        "open_position": null,
+        "profit_factor": 0.985981,
+        "return_on_initial_equity_pct": -0.884594,
+        "trade_count": 89,
+        "win_rate_pct": 35.9551
+      }
+    }
+  },
+  "schema_version": 1,
+  "trade_weighted_strategy_totals_not_portfolio": {
+    "breakout": {
+      "average_holding_hours": 62.1967,
+      "average_losing_net_r": -1.093078,
+      "average_winning_net_r": 1.900784,
+      "expectancy_net_r": 0.014651,
+      "max_consecutive_losses": 9,
+      "net_pnl_sum_of_independent_runs_usdt": 229.81217088,
+      "profit_factor": 1.010836,
+      "trade_count": 300,
+      "win_rate_pct": 37.0
+    },
+    "mean_reversion": {
+      "average_holding_hours": 16.7991,
+      "average_losing_net_r": -1.217469,
+      "average_winning_net_r": 1.766675,
+      "expectancy_net_r": -0.464461,
+      "max_consecutive_losses": 17,
+      "net_pnl_sum_of_independent_runs_usdt": -8247.285624,
+      "profit_factor": 0.490498,
+      "trade_count": 214,
+      "win_rate_pct": 25.2336
+    },
+    "momentum": {
+      "average_holding_hours": 56.2039,
+      "average_losing_net_r": -1.118409,
+      "average_winning_net_r": 1.880056,
+      "expectancy_net_r": -0.044922,
+      "max_consecutive_losses": 13,
+      "net_pnl_sum_of_independent_runs_usdt": -4125.3011244,
+      "profit_factor": 0.941085,
+      "trade_count": 986,
+      "win_rate_pct": 35.8012
+    },
+    "relative_strength": {
+      "average_holding_hours": 45.3,
+      "average_losing_net_r": -1.118804,
+      "average_winning_net_r": 1.878531,
+      "expectancy_net_r": -0.029529,
+      "max_consecutive_losses": 12,
+      "net_pnl_sum_of_independent_runs_usdt": -1147.84715665,
+      "profit_factor": 0.960788,
+      "trade_count": 410,
+      "win_rate_pct": 36.3415
+    }
+  },
+  "universe": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "XRPUSDT"
+  ]
+}
