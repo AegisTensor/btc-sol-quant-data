@@ -1,0 +1,60 @@
+name: Generate Quant Research Report
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize publication with the hourly market-data writer.
+concurrency:
+  group: market-data-update
+  cancel-in-progress: false
+
+jobs:
+  generate-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout protected main branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # pinned action revision
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # pinned action revision
+        with:
+          python-version: "3.12"
+
+      - name: Fetch market-data snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin refs/heads/market-data:refs/remotes/origin/market-data
+          mkdir -p "$RUNNER_TEMP/market-data-snapshot"
+          git archive refs/remotes/origin/market-data data | tar -x -C "$RUNNER_TEMP/market-data-snapshot"
+
+      - name: Run data-gated quant analysis
+        run: |
+          python scripts/quant_engine.py \
+            --history-dir "$RUNNER_TEMP/market-data-snapshot/data/history" \
+            --manifest "$RUNNER_TEMP/market-data-snapshot/data/manifest.json" \
+            --output "$RUNNER_TEMP/quant_analysis.json"
+
+      - name: Publish report to market-data branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin refs/heads/market-data:refs/remotes/origin/market-data
+          git switch --create market-data --track origin/market-data
+          mkdir -p reports
+          cp "$RUNNER_TEMP/quant_analysis.json" reports/quant_analysis.json
+          git add -f reports/quant_analysis.json
+          if git diff --cached --quiet; then
+            echo "Quant research report is unchanged; no commit required."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Publish BTC/ETH/SOL/XRP quant research report"
+          git push origin market-data
