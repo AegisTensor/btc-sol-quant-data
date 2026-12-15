@@ -186,7 +186,8 @@ def _simulate_one(
     """Simulate one asset/strategy stream with next-open fills and cash-only sizing."""
     fee_rate = fee_bps_per_side / 10_000.0
     adverse_rate = (half_spread_bps + slippage_bps_per_side) / 10_000.0
-    impact = 1.0 + adverse_rate
+    buy_factor = 1.0 + adverse_rate
+    sell_factor = 1.0 - adverse_rate
     equity = initial_equity
     trades: list[dict[str, Any]] = []
     open_position: dict[str, Any] | None = None
@@ -209,7 +210,7 @@ def _simulate_one(
             continue
 
         signal_stats = stats[i]
-        entry_fill = entry_bar.open * impact
+        entry_fill = entry_bar.open * buy_factor
         structure_distance = max(0.0, entry_fill - signal_stats["swing_low10"])
         risk_distance = max(1.5 * signal_stats["atr14"], structure_distance)
         if risk_distance <= 0 or risk_distance >= entry_fill:
@@ -257,7 +258,7 @@ def _simulate_one(
 
         if exit_index is None or exit_trigger is None or exit_reason is None:
             last = bars[-1]
-            mark_fill = last.close / impact
+            mark_fill = last.close * sell_factor
             mark_fee = quantity * mark_fill * fee_rate
             unrealized = quantity * mark_fill - mark_fee - entry_cost
             open_position = {
@@ -276,7 +277,7 @@ def _simulate_one(
             break
 
         exit_bar = bars[exit_index]
-        exit_fill = exit_trigger / impact
+        exit_fill = exit_trigger * sell_factor
         exit_notional = exit_fill * quantity
         exit_fee = exit_notional * fee_rate
         gross_pnl = (exit_fill - entry_fill) * quantity
