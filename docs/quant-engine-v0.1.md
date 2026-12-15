@@ -8,7 +8,7 @@ No utiliza claves API, permisos de cuenta ni endpoints privados. No envía órde
 
 ## Datos requeridos
 
-Se necesitan los doce CSV (cuatro activos por tres temporalidades) y \`data/manifest.json\`, generados por el pipeline en la rama \`market-data\`.
+Se necesitan los doce CSV (cuatro activos por tres temporalidades) y `data/manifest.json`, generados por el pipeline en la rama `market-data`.
 
 El motor verifica:
 - Esquema y orden de columnas.
@@ -16,10 +16,10 @@ El motor verifica:
 - Timestamps alineados, estrictamente crecientes y sin duplicados.
 - OHLC válidos y volúmenes no negativos.
 - Hash SHA-256 y cantidad de filas contra el manifiesto.
-- Calidad \`HEALTHY\` o \`KNOWN_MARKET_HALT\`.
-- Frescura \`CURRENT\`.
+- Calidad `HEALTHY` o `KNOWN_MARKET_HALT`.
+- Frescura `CURRENT`.
 
-Un dataset \`DEGRADED\`, \`STALE\`, con hash distinto, incompleto o sin el histórico mínimo bloquea el análisis completo. El motor no sustituye ni repara datos.
+Un dataset `DEGRADED`, `STALE`, con hash distinto, incompleto o sin el histórico mínimo bloquea el análisis completo. El motor no sustituye ni repara datos.
 
 ### Tratamiento de huecos
 
@@ -39,39 +39,39 @@ Cuando falta una vela esperada, el motor divide la serie en segmentos y reinicia
 - Relative strength: ranking del retorno de 24 velas 1H entre los cuatro activos.
 
 Tendencia:
-- \`BULLISH\`: cierre por encima de EMA25 y EMA7 > EMA25 > EMA50.
-- \`BEARISH\`: cierre por debajo de EMA25 y EMA7 < EMA25 < EMA50.
-- \`NEUTRAL\`: cualquier otra combinación con historial suficiente.
+- `BULLISH`: cierre por encima de EMA25 y EMA7 > EMA25 > EMA50.
+- `BEARISH`: cierre por debajo de EMA25 y EMA7 < EMA25 < EMA50.
+- `NEUTRAL`: cualquier otra combinación con historial suficiente.
 
 ## Reglas preliminares de estrategias
 
 Las reglas son heurísticas v0.1, no tienen una tasa de acierto validada. Un candidato aparece solamente en el lado LONG, coherente con el alcance Spot actual.
 
 **Momentum**
-- Tendencia 1H \`BULLISH\`.
+- Tendencia 1H `BULLISH`.
 - RSI 14 entre 52 y 70.
 - Cierre por encima de EMA7.
 - Retorno de las últimas seis velas 1H positivo.
-- Tendencias 4H y 1D no \`BEARISH\`.
+- Tendencias 4H y 1D no `BEARISH`.
 
 **Breakout**
 - Cierre 1H por encima de la resistencia previa de 20 velas por al menos 0,1%.
 - Relative volume 20 al menos 1,2.
 - RSI 14 entre 55 y 75.
-- Tendencias 4H y 1D \`BULLISH\`.
+- Tendencias 4H y 1D `BULLISH`.
 
 **Mean reversion**
 - RSI 14 igual o inferior a 32.
 - Cierre no más de 1% por encima del soporte previo de 20 velas.
 - Vela actual alcista y cierre superior al cierre anterior.
-- Tendencias 4H y 1D no \`BEARISH\`.
+- Tendencias 4H y 1D no `BEARISH`.
 
 **Relative strength**
 - Mayor retorno positivo de 24 velas 1H dentro del universo.
-- Tendencias 1H, 4H y 1D \`BULLISH\`.
+- Tendencias 1H, 4H y 1D `BULLISH`.
 - RSI 14 entre 50 y 70.
 
-Las reglas pueden activarse simultáneamente. \`LONG_CANDIDATE\` significa que una o más condiciones se cumplieron; no es una orden, probabilidad de beneficio ni recomendación. \`NO_LONG_SETUP\` significa que no se activó ninguna regla en la última vela cerrada.
+Las reglas pueden activarse simultáneamente. `LONG_CANDIDATE` significa que una o más condiciones se cumplieron; no es una orden, probabilidad de beneficio ni recomendación. `NO_LONG_SETUP` significa que no se activó ninguna regla en la última vela cerrada.
 
 ## Gestión de riesgo ilustrativa
 
@@ -88,7 +88,7 @@ La cantidad es ilustrativa por activo. v0.1 no coordina la exposición total si 
 
 ## Ejecución local
 
-Desde la rama principal, descargar los datos desde la rama \`market-data\` sin mezclar sus commits con el historial de código:
+Desde la rama principal, descargar los datos desde la rama `market-data` sin mezclar sus commits con el historial de código:
 
 ~~~bash
 git clone https://github.com/AegisTensor/btc-sol-quant-data.git
@@ -113,7 +113,9 @@ python3 scripts/quant_engine.py \
 
 El ejemplo usa 12 USDT solo como entrada de cálculo, no como recomendación de capital o tamaño de cuenta.
 
-El informe se escribe por defecto en \`reports/quant_analysis.json\`. Para cambiar el destino, usar \`--output\`.
+El informe se escribe por defecto en `reports/quant_analysis.json`. Para cambiar el destino, usar `--output`.
+
+También se puede generar sin instalar dependencias localmente desde **Actions → Generate Quant Research Report → Run workflow**. El workflow toma el snapshot actual de `market-data`, ejecuta las mismas validaciones y publica el JSON en `reports/quant_analysis.json` de esa rama. No recibe ni guarda el capital de la cuenta; el dimensionamiento con capital solo se calcula en una ejecución local que proporcione ese valor.
 
 ## Próximas fases antes de cualquier uso operativo
 
