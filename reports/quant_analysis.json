@@ -1,0 +1,498 @@
+{
+  "schema_version": 1,
+  "engine_version": "0.1.0",
+  "generated_at_utc": "2026-12-15T03:44:29.231093+00:00",
+  "market": "Binance Spot",
+  "universe": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "XRPUSDT"
+  ],
+  "primary_timeframe": "1h",
+  "confirmation_timeframes": [
+    "4h",
+    "1d"
+  ],
+  "methodology": {
+    "indicators": [
+      "EMA 7/25/50",
+      "RSI 14 (Wilder)",
+      "ATR 14 (Wilder)",
+      "20-bar support/resistance",
+      "20-bar relative volume"
+    ],
+    "strategies": [
+      "momentum",
+      "breakout",
+      "mean_reversion",
+      "relative_strength"
+    ],
+    "risk_reward_reference": 2.0,
+    "risk_per_trade_pct": 1.0,
+    "account_equity_provided": false,
+    "data_quality_gate": "HEALTHY or KNOWN_MARKET_HALT and CURRENT freshness; CSV hash must match manifest",
+    "gap_policy": "Indicators restart after a missing expected candle; no synthetic or forward-filled prices",
+    "fees_slippage_included": false,
+    "portfolio_aggregation": false
+  },
+  "source_validation": {
+    "BTCUSDT": {
+      "1h": {
+        "quality_status": "KNOWN_MARKET_HALT",
+        "freshness_status": "CURRENT",
+        "rows": 34658,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-15T02:00:00+00:00",
+        "last_close_utc": "2026-12-15T02:59:59.999000+00:00",
+        "sha256": "f78fa7f066ee735916ecc80c9d2d63729088de0e00209a5b3a15e0236d72da3c",
+        "known_market_halt_ids": [
+          "binance-spot-trading-halt-2023-03-24"
+        ]
+      },
+      "4h": {
+        "quality_status": "HEALTHY",
+        "freshness_status": "CURRENT",
+        "rows": 8664,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T20:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "sha256": "6dd9b86864d2f330dd1c293ef5b554a213be6eb348f3bc273177f26ace473536",
+        "known_market_halt_ids": []
+      },
+      "1d": {
+        "quality_status": "HEALTHY",
+        "freshness_status": "CURRENT",
+        "rows": 1444,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T00:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "sha256": "1c481d6a2184ffa03e69b99c44044efe89635298d992e6b9c700fc972bf6900b",
+        "known_market_halt_ids": []
+      }
+    },
+    "ETHUSDT": {
+      "1h": {
+        "quality_status": "KNOWN_MARKET_HALT",
+        "freshness_status": "CURRENT",
+        "rows": 34658,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-15T02:00:00+00:00",
+        "last_close_utc": "2026-12-15T02:59:59.999000+00:00",
+        "sha256": "6147cbd2df75e5fd413d7cfc06a26dbd64a12bc350a636f183a1212bc5c26244",
+        "known_market_halt_ids": [
+          "binance-spot-trading-halt-2023-03-24"
+        ]
+      },
+      "4h": {
+        "quality_status": "HEALTHY",
+        "freshness_status": "CURRENT",
+        "rows": 8664,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T20:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "sha256": "2506e86d138396b28bcaf2c641d3c1a573b46050687e8f31d75bcd5ae15505cc",
+        "known_market_halt_ids": []
+      },
+      "1d": {
+        "quality_status": "HEALTHY",
+        "freshness_status": "CURRENT",
+        "rows": 1444,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T00:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "sha256": "999cb28edabe30647d7f482fcf4fbc30527e753d07da11aa4f11869c57f17800",
+        "known_market_halt_ids": []
+      }
+    },
+    "SOLUSDT": {
+      "1h": {
+        "quality_status": "KNOWN_MARKET_HALT",
+        "freshness_status": "CURRENT",
+        "rows": 34658,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-15T02:00:00+00:00",
+        "last_close_utc": "2026-12-15T02:59:59.999000+00:00",
+        "sha256": "d30b2754eb8e7d5e06c1003623dd3f235954bc522a3a00a1dd38326da3e567f2",
+        "known_market_halt_ids": [
+          "binance-spot-trading-halt-2023-03-24"
+        ]
+      },
+      "4h": {
+        "quality_status": "HEALTHY",
+        "freshness_status": "CURRENT",
+        "rows": 8664,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T20:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "sha256": "344278932e8b89d16a2b8f1109844ae00cbcfa718bced2462aef1eb86b543d66",
+        "known_market_halt_ids": []
+      },
+      "1d": {
+        "quality_status": "HEALTHY",
+        "freshness_status": "CURRENT",
+        "rows": 1444,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T00:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "sha256": "26d0ea5286e21217261fe9376917c3ed8329f7d5ce4fe5ac92aed646900fd5bb",
+        "known_market_halt_ids": []
+      }
+    },
+    "XRPUSDT": {
+      "1h": {
+        "quality_status": "KNOWN_MARKET_HALT",
+        "freshness_status": "CURRENT",
+        "rows": 34658,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-15T02:00:00+00:00",
+        "last_close_utc": "2026-12-15T02:59:59.999000+00:00",
+        "sha256": "d138b0c3e4bdee9372e48d8ef58580fa180f25ae30cc3d84054223a957de3993",
+        "known_market_halt_ids": [
+          "binance-spot-trading-halt-2023-03-24"
+        ]
+      },
+      "4h": {
+        "quality_status": "HEALTHY",
+        "freshness_status": "CURRENT",
+        "rows": 8664,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T20:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "sha256": "7f2467dad5a8368eb8e81165b0833c51bdf2a904a60c1e90e0239e9b72e8d311",
+        "known_market_halt_ids": []
+      },
+      "1d": {
+        "quality_status": "HEALTHY",
+        "freshness_status": "CURRENT",
+        "rows": 1444,
+        "first_open_utc": "2023-01-01T00:00:00+00:00",
+        "last_open_utc": "2026-12-14T00:00:00+00:00",
+        "last_close_utc": "2026-12-14T23:59:59.999000+00:00",
+        "sha256": "929558645ab157a5d0749f53d224f3667edf125af595159d183395b6cef6dcc9",
+        "known_market_halt_ids": []
+      }
+    }
+  },
+  "assets": {
+    "BTCUSDT": {
+      "status": "NO_LONG_SETUP",
+      "reference_price_usdt": 45247.33,
+      "as_of_utc": "2026-12-15T02:59:59.999000+00:00",
+      "relative_strength_rank_24h": 3,
+      "relative_return_24h_pct": -5.1188,
+      "timeframes": {
+        "1h": {
+          "interval": "1h",
+          "as_of_utc": "2026-12-15T02:59:59.999000+00:00",
+          "open_time_utc": "2026-12-15T02:00:00+00:00",
+          "close": 45247.33,
+          "ema7": 45766.510907006654,
+          "ema25": 46537.388598054255,
+          "ema50": 46973.49287515817,
+          "rsi14": 27.869965980654428,
+          "atr14": 461.6257195909565,
+          "trend": "BEARISH",
+          "support20": 45055.0,
+          "resistance20": 47666.65,
+          "swing_low10": 45055.0,
+          "volume_ratio20": 0.8368287007624842,
+          "return_6_bars": -0.02738925985221452,
+          "return_24h": -0.05118752199173038,
+          "contiguous_bars": 32677,
+          "known_gap_segments": 1
+        },
+        "4h": {
+          "interval": "4h",
+          "as_of_utc": "2026-12-14T23:59:59.999000+00:00",
+          "open_time_utc": "2026-12-14T20:00:00+00:00",
+          "close": 45740.22,
+          "ema7": 46832.095558975016,
+          "ema25": 47390.10697479443,
+          "ema50": 48211.84503739764,
+          "rsi14": 34.55970136013444,
+          "atr14": 910.4140407257155,
+          "trend": "BEARISH",
+          "support20": 45649.23,
+          "resistance20": 48745.12,
+          "swing_low10": 46462.8,
+          "volume_ratio20": 1.827284660808051,
+          "return_6_bars": null,
+          "return_24h": -0.03909543475890631,
+          "contiguous_bars": 8664,
+          "known_gap_segments": 0
+        },
+        "1d": {
+          "interval": "1d",
+          "as_of_utc": "2026-12-14T23:59:59.999000+00:00",
+          "open_time_utc": "2026-12-14T00:00:00+00:00",
+          "close": 45740.22,
+          "ema7": 47465.22373481401,
+          "ema25": 53715.83229040069,
+          "ema50": 60726.688621785885,
+          "rsi14": 29.398414727967406,
+          "atr14": 3275.7310923294085,
+          "trend": "BEARISH",
+          "support20": 40832.87,
+          "resistance20": 62248.91,
+          "swing_low10": 40832.87,
+          "volume_ratio20": 0.5912396703823126,
+          "return_6_bars": null,
+          "return_24h": -0.03909543475890631,
+          "contiguous_bars": 1444,
+          "known_gap_segments": 0
+        }
+      },
+      "strategy_checks": {
+        "momentum": false,
+        "breakout": false,
+        "mean_reversion": false,
+        "relative_strength": false
+      },
+      "strategies_triggered": [],
+      "trade_plan": null,
+      "interpretation": "No defined long setup at the latest closed 1h candle."
+    },
+    "ETHUSDT": {
+      "status": "NO_LONG_SETUP",
+      "reference_price_usdt": 1381.94,
+      "as_of_utc": "2026-12-15T02:59:59.999000+00:00",
+      "relative_strength_rank_24h": 4,
+      "relative_return_24h_pct": -6.7378,
+      "timeframes": {
+        "1h": {
+          "interval": "1h",
+          "as_of_utc": "2026-12-15T02:59:59.999000+00:00",
+          "open_time_utc": "2026-12-15T02:00:00+00:00",
+          "close": 1381.94,
+          "ema7": 1398.1526292003564,
+          "ema25": 1432.580646227035,
+          "ema50": 1447.8819164743973,
+          "rsi14": 26.692818548498167,
+          "atr14": 16.085248527649682,
+          "trend": "BEARISH",
+          "support20": 1366.64,
+          "resistance20": 1490.31,
+          "swing_low10": 1366.64,
+          "volume_ratio20": 0.9297961362646774,
+          "return_6_bars": -0.0353622783749824,
+          "return_24h": -0.06737842324771548,
+          "contiguous_bars": 32677,
+          "known_gap_segments": 1
+        },
+        "4h": {
+          "interval": "4h",
+          "as_of_utc": "2026-12-14T23:59:59.999000+00:00",
+          "open_time_utc": "2026-12-14T20:00:00+00:00",
+          "close": 1384.6,
+          "ema7": 1443.1164827537832,
+          "ema25": 1458.9812713119172,
+          "ema50": 1472.0831536220696,
+          "rsi14": 32.62673609332842,
+          "atr14": 32.067005614808615,
+          "trend": "BEARISH",
+          "support20": 1411.77,
+          "resistance20": 1497.8,
+          "swing_low10": 1434.56,
+          "volume_ratio20": 2.470967178412536,
+          "return_6_bars": null,
+          "return_24h": -0.05800552433565098,
+          "contiguous_bars": 8664,
+          "known_gap_segments": 0
+        },
+        "1d": {
+          "interval": "1d",
+          "as_of_utc": "2026-12-14T23:59:59.999000+00:00",
+          "open_time_utc": "2026-12-14T00:00:00+00:00",
+          "close": 1384.6,
+          "ema7": 1446.2377709761627,
+          "ema25": 1585.0793191355851,
+          "ema50": 1782.9739868797747,
+          "rsi14": 30.883113945562883,
+          "atr14": 102.47126349563614,
+          "trend": "BEARISH",
+          "support20": 1243.2,
+          "resistance20": 1755.22,
+          "swing_low10": 1243.2,
+          "volume_ratio20": 0.6160585107527026,
+          "return_6_bars": null,
+          "return_24h": -0.05800552433565098,
+          "contiguous_bars": 1444,
+          "known_gap_segments": 0
+        }
+      },
+      "strategy_checks": {
+        "momentum": false,
+        "breakout": false,
+        "mean_reversion": false,
+        "relative_strength": false
+      },
+      "strategies_triggered": [],
+      "trade_plan": null,
+      "interpretation": "No defined long setup at the latest closed 1h candle."
+    },
+    "SOLUSDT": {
+      "status": "NO_LONG_SETUP",
+      "reference_price_usdt": 55.35,
+      "as_of_utc": "2026-12-15T02:59:59.999000+00:00",
+      "relative_strength_rank_24h": 1,
+      "relative_return_24h_pct": -4.1724,
+      "timeframes": {
+        "1h": {
+          "interval": "1h",
+          "as_of_utc": "2026-12-15T02:59:59.999000+00:00",
+          "open_time_utc": "2026-12-15T02:00:00+00:00",
+          "close": 55.35,
+          "ema7": 55.8737665308637,
+          "ema25": 56.7271845641371,
+          "ema50": 57.14942734711221,
+          "rsi14": 32.014333604587264,
+          "atr14": 0.6428690385773461,
+          "trend": "BEARISH",
+          "support20": 54.62,
+          "resistance20": 58.3,
+          "swing_low10": 54.62,
+          "volume_ratio20": 0.7995992199222475,
+          "return_6_bars": -0.019833539932707533,
+          "return_24h": -0.041724376731301915,
+          "contiguous_bars": 32677,
+          "known_gap_segments": 1
+        },
+        "4h": {
+          "interval": "4h",
+          "as_of_utc": "2026-12-14T23:59:59.999000+00:00",
+          "open_time_utc": "2026-12-14T20:00:00+00:00",
+          "close": 55.88,
+          "ema7": 57.070537275803154,
+          "ema25": 57.839747237656525,
+          "ema50": 59.26102451156392,
+          "rsi14": 36.13711361872741,
+          "atr14": 1.21718035851387,
+          "trend": "BEARISH",
+          "support20": 55.96,
+          "resistance20": 58.71,
+          "swing_low10": 56.61,
+          "volume_ratio20": 1.8122911738924377,
+          "return_6_bars": null,
+          "return_24h": -0.027666608665390613,
+          "contiguous_bars": 8664,
+          "known_gap_segments": 0
+        },
+        "1d": {
+          "interval": "1d",
+          "as_of_utc": "2026-12-14T23:59:59.999000+00:00",
+          "open_time_utc": "2026-12-14T00:00:00+00:00",
+          "close": 55.88,
+          "ema7": 58.13584991915011,
+          "ema25": 65.37798218528997,
+          "ema50": 74.26059443033711,
+          "rsi14": 29.794450752908872,
+          "atr14": 4.4167069630813005,
+          "trend": "BEARISH",
+          "support20": 52.0,
+          "resistance20": 74.25,
+          "swing_low10": 52.0,
+          "volume_ratio20": 0.7716539491068849,
+          "return_6_bars": null,
+          "return_24h": -0.027666608665390613,
+          "contiguous_bars": 1444,
+          "known_gap_segments": 0
+        }
+      },
+      "strategy_checks": {
+        "momentum": false,
+        "breakout": false,
+        "mean_reversion": false,
+        "relative_strength": false
+      },
+      "strategies_triggered": [],
+      "trade_plan": null,
+      "interpretation": "No defined long setup at the latest closed 1h candle."
+    },
+    "XRPUSDT": {
+      "status": "NO_LONG_SETUP",
+      "reference_price_usdt": 0.7485,
+      "as_of_utc": "2026-12-15T02:59:59.999000+00:00",
+      "relative_strength_rank_24h": 2,
+      "relative_return_24h_pct": -5.0729,
+      "timeframes": {
+        "1h": {
+          "interval": "1h",
+          "as_of_utc": "2026-12-15T02:59:59.999000+00:00",
+          "open_time_utc": "2026-12-15T02:00:00+00:00",
+          "close": 0.7485,
+          "ema7": 0.7519179068606541,
+          "ema25": 0.7654258181942823,
+          "ema50": 0.7727703320977337,
+          "rsi14": 27.959822161558336,
+          "atr14": 0.006622517131578001,
+          "trend": "BEARISH",
+          "support20": 0.7393,
+          "resistance20": 0.7908,
+          "swing_low10": 0.7393,
+          "volume_ratio20": 1.4460307008909277,
+          "return_6_bars": -0.015649658074697426,
+          "return_24h": -0.05072923272035501,
+          "contiguous_bars": 32677,
+          "known_gap_segments": 1
+        },
+        "4h": {
+          "interval": "4h",
+          "as_of_utc": "2026-12-14T23:59:59.999000+00:00",
+          "open_time_utc": "2026-12-14T20:00:00+00:00",
+          "close": 0.746,
+          "ema7": 0.7693886711191635,
+          "ema25": 0.7800023273507655,
+          "ema50": 0.792161014275488,
+          "rsi14": 30.04748234820218,
+          "atr14": 0.013642978435406522,
+          "trend": "BEARISH",
+          "support20": 0.7604,
+          "resistance20": 0.7949,
+          "swing_low10": 0.7615,
+          "volume_ratio20": 2.157713888052661,
+          "return_6_bars": null,
+          "return_24h": -0.050649020106897535,
+          "contiguous_bars": 8664,
+          "known_gap_segments": 0
+        },
+        "1d": {
+          "interval": "1d",
+          "as_of_utc": "2026-12-14T23:59:59.999000+00:00",
+          "open_time_utc": "2026-12-14T00:00:00+00:00",
+          "close": 0.746,
+          "ema7": 0.7786425220500842,
+          "ema25": 0.861928336676407,
+          "ema50": 0.9728097031256931,
+          "rsi14": 28.837108913888827,
+          "atr14": 0.051733513688255885,
+          "trend": "BEARISH",
+          "support20": 0.6461,
+          "resistance20": 0.9874,
+          "swing_low10": 0.6461,
+          "volume_ratio20": 0.6495647375686754,
+          "return_6_bars": null,
+          "return_24h": -0.050649020106897535,
+          "contiguous_bars": 1444,
+          "known_gap_segments": 0
+        }
+      },
+      "strategy_checks": {
+        "momentum": false,
+        "breakout": false,
+        "mean_reversion": false,
+        "relative_strength": false
+      },
+      "strategies_triggered": [],
+      "trade_plan": null,
+      "interpretation": "No defined long setup at the latest closed 1h candle."
+    }
+  },
+  "limitations": [
+    "Heuristic setup filters are preliminary and have not been validated by out-of-sample backtesting.",
+    "A LONG_CANDIDATE is not an order instruction or a probability of profit.",
+    "Fees, spread, slippage, liquidity, funding, and portfolio-wide exposure are not modelled.",
+    "Position sizing is illustrative per asset and does not allocate a shared portfolio across simultaneous candidates.",
+    "No API keys, account permissions, or order execution are used."
+  ]
+}
