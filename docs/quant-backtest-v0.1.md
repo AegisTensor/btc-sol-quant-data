@@ -9,7 +9,7 @@ Medir cómo se habrían comportado históricamente las cuatro reglas LONG de qua
 1. Cada señal se decide al cierre confirmado de una vela 1H.
 2. La entrada se simula en la apertura de la siguiente vela 1H contigua. Nunca se utiliza el cierre de la vela que generó la señal como precio de ejecución.
 3. En cada señal, 4H y 1D usan exclusivamente la última vela cuyo close_time_ms sea menor o igual al cierre de la vela 1H de decisión. Una vela superior todavía abierta no se puede consultar.
-4. EMA, RSI y ATR se calculan hacia delante en orden cronológico y se reinician después de cada hueco. Se requieren 50 velas 1H contiguas antes de habilitar indicadores/condiciones.
+4. EMA, RSI y ATR se calculan hacia delante en orden cronológico y se reinician después de cada hueco. Se requieren 50 velas contiguas en cada temporalidad (1H, 4H y 1D) para habilitar las condiciones que dependen de ella.
 5. Soporte y resistencia usan las 20 velas anteriores, excluyendo la vela de señal; el swing low usa las 10 velas anteriores.
 6. Relative strength compara el retorno de 24 velas 1H de los cuatro activos sincronizados en el mismo timestamp.
 7. Las señales de una vela anterior a un hueco no se ejecutan a través de ese hueco. Una posición ya abierta puede permanecer durante una interrupción; al reanudarse el mercado, un stop atravesado se ejecuta al precio de apertura disponible, con costes adversos.
