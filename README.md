@@ -56,7 +56,7 @@ No se incluye una licencia de reutilización. La publicación del código no con
 
 ## Motor cuantitativo de investigación (v0.1)
 
-El repositorio incluye un motor reproducible de análisis para los cuatro activos y las tres temporalidades. Consulta la especificación completa en [docs/quant-engine-v0.1.md](docs/quant-engine-v0.1.md).
+El repositorio incluye un motor reproducible de análisis para los cuatro activos y las tres temporalidades. Consulta la especificación completa en [docs/quant-engine-v0.1.md](docs/quant-engine-v0.1.md). Para configurar la cuenta exclusiva de ChatGPT, usa [docs/chatgpt-quant-analyst-instructions.md](docs/chatgpt-quant-analyst-instructions.md) como instrucciones del Proyecto.
 
 - 1H como temporalidad principal; 4H y 1D como confirmaciones.
 - EMA 7/25/50, RSI 14, ATR 14, soporte/resistencia y relative volume.
