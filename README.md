@@ -65,6 +65,6 @@ El repositorio incluye un motor reproducible de análisis para los cuatro activo
 - Reinicio de indicadores después de huecos; sin velas sintéticas.
 - Stop/objetivo de referencia 1:2 y dimensionamiento ilustrativo opcional.
 
-Ejecución: descargar los archivos de la rama \`market-data\` y correr \`python3 scripts/quant_engine.py\`. El resultado JSON se guarda en \`reports/quant_analysis.json\`.
+Ejecución: descargar los archivos de la rama `market-data` y correr `python3 scripts/quant_engine.py`. El resultado JSON se guarda en `reports/quant_analysis.json`.
 
 **Estado:** herramienta de investigación v0.1. Las reglas todavía no están validadas mediante backtesting fuera de muestra. No incorpora comisiones, spread ni slippage, no coordina riesgo de cartera y no ejecuta órdenes.
