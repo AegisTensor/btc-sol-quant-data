@@ -77,3 +77,10 @@ Se agregó un backtester LONG Spot para evaluar las cuatro reglas del motor con 
 Consulta docs/quant-backtest-v0.1.md. La ejecución desde **Actions → Generate Quant Backtest → Run workflow** publica reports/backtest_summary.json y reports/backtest_trades.csv en market-data.
 
 **Importante:** cada activo/estrategia se simula con capital independiente. Los retornos no representan una cartera combinada ni demuestran rentabilidad futura. Las hipótesis de costes son ajustables y no equivalen a las condiciones exactas de una cuenta Binance.
+
+
+## Diagnóstico cronológico y sensibilidad a costes
+
+El workflow manual **Generate Quant Robustness Validation** compara 2023–2024 con el período histórico posterior desde 2025 y repite el segundo período bajo costes más elevados. Publica reports/backtest_validation.json y reports/backtest_validation_trades.csv en market-data.
+
+Consulta docs/quant-validation-v0.1.md. Estos cortes son diagnósticos retrospectivos, **no un holdout limpio**: el informe de período completo ya había sido inspeccionado antes de definirlos. Para validar fuera de muestra será necesario congelar las reglas y observar señales futuras en paper trading.
