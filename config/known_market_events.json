@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "events": [
+    {
+      "id": "binance-spot-trading-halt-2023-03-24",
+      "market": "Binance Spot",
+      "symbols": [
+        "BTCUSDT",
+        "ETHUSDT",
+        "SOLUSDT",
+        "XRPUSDT"
+      ],
+      "official_suspension_utc": "2023-03-24T11:27:00Z",
+      "start_utc": "2023-03-24T11:28:00Z",
+      "resume_utc": "2023-03-24T14:00:00Z",
+      "classification": "CONFIRMED_EXCHANGE_WIDE_TRADING_HALT",
+      "reason": "Spot trading was suspended after a matching-engine bug involving trailing-stop orders; trading resumed at 14:00 UTC.",
+      "handling": "Do not synthesize or forward-fill candles inside the halt. Exclude the affected interval and account for the discontinuity at the resumption boundary in time-based indicators and backtests.",
+      "evidence_notes": "Binance states spot trading was disabled at 11:27 UTC and resumed at 14:00 UTC. Binance Public Data maintainers document no BTCUSDT bars from 12:40 to 13:59, a zero-trade 12:00 1h candle with an early close_time, and recommend treating 11:28–14:00 UTC as a halt. This project applies the confirmed Spot-wide event to its BTCUSDT and SOLUSDT datasets.",
+      "sources": [
+        {
+          "label": "Binance official incident explanation",
+          "url": "https://www.binance.com/en/blog/from-our-ceo/6789340645608890113"
+        },
+        {
+          "label": "Binance official maintenance-complete announcement",
+          "url": "https://www.binance.com/en/support/announcement/detail/813a31506e9f478ea8c1058b425df87a"
+        },
+        {
+          "label": "Binance Public Data maintainer confirmation",
+          "url": "https://github.com/binance/binance-public-data/issues/501"
+        },
+        {
+          "label": "Binance Public Data maintainer confirmation of truncated kline close_time",
+          "url": "https://github.com/binance/binance-public-data/issues/505"
+        }
+      ]
+    }
+  ]
+}

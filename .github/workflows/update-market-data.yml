@@ -1,0 +1,86 @@
+name: Update Binance Spot Market Data
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Fecha UTC para el backfill inicial (YYYY-MM-DD)"
+        required: false
+        default: "2023-01-01"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-data-update
+  cancel-in-progress: false
+
+jobs:
+  update-market-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout protected main branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # pinned action revision
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # pinned action revision
+        with:
+          python-version: "3.12"
+
+      - name: Restore previous datasets from market-data branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin market-data >/dev/null 2>&1; then
+            git fetch origin refs/heads/market-data:refs/remotes/origin/market-data
+            mkdir -p "$RUNNER_TEMP/market-data-seed"
+            git archive refs/remotes/origin/market-data data reports | tar -x -C "$RUNNER_TEMP/market-data-seed"
+            cp -a "$RUNNER_TEMP/market-data-seed/data" .
+            cp -a "$RUNNER_TEMP/market-data-seed/reports" .
+          fi
+
+      - name: Run data integrity tests
+        run: |
+          python -m compileall -q scripts tests
+          python -m unittest discover -s tests -v
+
+      - name: Download and validate closed Binance Spot candles
+        env:
+          START_DATE: ${{ inputs.start_date || '2023-01-01' }}
+        run: python scripts/update_market_data.py --start-date "$START_DATE"
+
+      - name: Publish datasets only to market-data branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/market-data-output"
+          cp -a data reports "$RUNNER_TEMP/market-data-output/"
+          rm -rf data reports
+
+          if git ls-remote --exit-code --heads origin market-data >/dev/null 2>&1; then
+            git fetch origin refs/heads/market-data:refs/remotes/origin/market-data
+            git switch --create market-data --track origin/market-data
+          else
+            git switch --orphan market-data
+            git rm -rf . >/dev/null 2>&1 || true
+            git clean -fdx
+          fi
+
+          rm -rf data reports
+          cp -a "$RUNNER_TEMP/market-data-output/data" .
+          cp -a "$RUNNER_TEMP/market-data-output/reports" .
+          git add -f data reports
+          if git diff --cached --quiet; then
+            echo "No data changes to publish."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update BTC/SOL Spot market data"
+          git push origin market-data
