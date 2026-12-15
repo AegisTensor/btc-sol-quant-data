@@ -1,0 +1,66 @@
+name: Generate Quant Backtest
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize publication with hourly market-data and analysis report writers.
+concurrency:
+  group: market-data-update
+  cancel-in-progress: false
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout protected main branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # pinned action revision
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # pinned action revision
+        with:
+          python-version: "3.12"
+
+      - name: Fetch market-data snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin refs/heads/market-data:refs/remotes/origin/market-data
+          mkdir -p "$RUNNER_TEMP/market-data-snapshot"
+          git archive refs/remotes/origin/market-data data | tar -x -C "$RUNNER_TEMP/market-data-snapshot"
+
+      - name: Run data-gated historical backtest
+        run: |
+          python scripts/quant_backtest.py \
+            --history-dir "$RUNNER_TEMP/market-data-snapshot/data/history" \
+            --manifest "$RUNNER_TEMP/market-data-snapshot/data/manifest.json" \
+            --summary-output "$RUNNER_TEMP/backtest_summary.json" \
+            --trades-output "$RUNNER_TEMP/backtest_trades.csv" \
+            --initial-equity-usdt 10000 \
+            --risk-per-trade-pct 1 \
+            --fee-bps-per-side 10 \
+            --half-spread-bps 2 \
+            --slippage-bps-per-side 3
+
+      - name: Publish backtest artifacts to market-data branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin refs/heads/market-data:refs/remotes/origin/market-data
+          git switch --create market-data --track origin/market-data
+          mkdir -p reports
+          cp "$RUNNER_TEMP/backtest_summary.json" reports/backtest_summary.json
+          cp "$RUNNER_TEMP/backtest_trades.csv" reports/backtest_trades.csv
+          git add -f reports/backtest_summary.json reports/backtest_trades.csv
+          if git diff --cached --quiet; then
+            echo "Backtest report is unchanged; no commit required."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Publish BTC/ETH/SOL/XRP historical backtest"
+          git push origin market-data
