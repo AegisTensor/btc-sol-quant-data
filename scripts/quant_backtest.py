@@ -431,6 +431,7 @@ def run_backtest(
     start_time_utc: str | None = None,
     end_time_utc: str | None = None,
     now_utc: datetime | None = None,
+    allow_stale_snapshot: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Run independent 4-asset x 4-strategy simulations inside a signal window."""
     if initial_equity_usdt <= 0:
@@ -494,6 +495,7 @@ def run_backtest(
         manifest,
         {symbol: loaded[symbol]["1h"] for symbol in qe.ASSETS},
         now_utc=now_utc,
+        allow_stale_snapshot=allow_stale_snapshot,
     )
 
     # Require full cross-asset timestamp alignment, not just matching latest bars.
@@ -632,6 +634,8 @@ def run_backtest(
             "fee_bps_per_side": fee_bps_per_side,
             "half_spread_bps_per_side": half_spread_bps,
             "slippage_bps_per_side": slippage_bps_per_side,
+            "allow_stale_snapshot": allow_stale_snapshot,
+            "stale_snapshot_override_used": data_freshness["stale_snapshot_override_used"],
             "entry_fill": "next contiguous 1h candle open plus half-spread and adverse slippage",
             "exit_fill": "stop/target trigger less half-spread and adverse slippage",
             "stop_distance": "max(1.5 * ATR14 on signal candle, entry fill minus prior 10-bar swing low)",
@@ -678,6 +682,14 @@ def main() -> int:
     parser.add_argument("--slippage-bps-per-side", type=float, default=3.0)
     parser.add_argument("--start-time-utc", type=str, default=None)
     parser.add_argument("--end-time-utc", type=str, default=None)
+    parser.add_argument(
+        "--allow-stale-snapshot",
+        action="store_true",
+        help=(
+            "Allow a stale but otherwise integrity-valid snapshot for historical research. "
+            "Default behavior blocks stale data; the override is recorded in the JSON report."
+        ),
+    )
     args = parser.parse_args()
 
     try:
@@ -691,6 +703,7 @@ def main() -> int:
             slippage_bps_per_side=args.slippage_bps_per_side,
             start_time_utc=args.start_time_utc,
             end_time_utc=args.end_time_utc,
+            allow_stale_snapshot=args.allow_stale_snapshot,
         )
     except (qe.DataGateError, OSError, ValueError) as exc:
         print(f"BACKTEST BLOCKED: {exc}", file=sys.stderr)
