@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
 
 
 class PhaseZeroWorkflowTests(unittest.TestCase):
@@ -12,6 +15,38 @@ class PhaseZeroWorkflowTests(unittest.TestCase):
         path = ROOT / relative_path
         self.assertTrue(path.is_file(), f"Missing workflow: {relative_path}")
         return path.read_text(encoding="utf-8")
+
+    def test_workflows_parse_as_yaml_and_have_executable_jobs(self):
+        ruby = shutil.which("ruby")
+        if ruby is None:
+            self.skipTest("Ruby/Psych is required for workflow YAML structural validation")
+        validator = r"""
+require "yaml"
+ARGV.each do |path|
+  document = YAML.load_file(path, aliases: true)
+  abort "#{path}: workflow root must be a mapping" unless document.is_a?(Hash)
+  jobs = document["jobs"]
+  abort "#{path}: jobs must be a non-empty mapping" unless jobs.is_a?(Hash) && !jobs.empty?
+  jobs.each do |name, job|
+    abort "#{path}: job #{name} must be a mapping" unless job.is_a?(Hash)
+    abort "#{path}: job #{name} missing runs-on" unless job["runs-on"]
+    steps = job["steps"]
+    abort "#{path}: job #{name} steps must be a non-empty array" unless steps.is_a?(Array) && !steps.empty?
+    steps.each_with_index do |step, index|
+      abort "#{path}: job #{name} step #{index} must define run or uses" unless step.is_a?(Hash) && (step["run"] || step["uses"])
+    end
+  end
+end
+"""
+        paths = sorted(str(path) for path in WORKFLOWS.glob("*.yml"))
+        self.assertTrue(paths, "No workflow YAML files found")
+        result = subprocess.run(
+            [ruby, "-e", validator, *paths],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
 
     def test_market_data_workflow_has_hourly_schedule(self):
         workflow = self._read(".github/workflows/update-market-data.yml")
@@ -25,14 +60,22 @@ class PhaseZeroWorkflowTests(unittest.TestCase):
         self.assertIn("github.event.workflow_run.conclusion == 'success'", workflow)
         self.assertIn("git fetch origin refs/heads/market-data", workflow)
 
-    def test_health_monitor_checks_staleness_and_notifies_via_issues(self):
+    def test_health_monitor_uses_wider_operational_tolerance(self):
         workflow = self._read(".github/workflows/phase0-data-health-alerts.yml")
+        engine = self._read("scripts/quant_engine.py")
         self.assertIn('cron: "*/15 * * * *"', workflow)
         self.assertIn("issues: write", workflow)
-        self.assertIn("MAX_DATA_AGE_MS = 75 * 60 * 1000", workflow)
+        self.assertIn("MAX_DATA_AGE_MS = 120 * 60 * 1000", workflow)
         self.assertIn("MAX_REPORT_AGE_MS = 90 * 60 * 1000", workflow)
         self.assertIn("issues.create", workflow)
         self.assertIn("issues.update", workflow)
+        self.assertIn("MAX_1H_DATA_AGE_MINUTES = 75.0", engine)
+
+    def test_backtest_override_is_explicit_and_recorded(self):
+        source = self._read("scripts/quant_backtest.py")
+        self.assertIn('"--allow-stale-snapshot"', source)
+        self.assertIn('"allow_stale_snapshot": allow_stale_snapshot', source)
+        self.assertIn('"stale_snapshot_override_used": data_freshness["stale_snapshot_override_used"]', source)
 
     def test_market_data_commit_message_covers_all_four_assets(self):
         workflow = self._read(".github/workflows/update-market-data.yml")
