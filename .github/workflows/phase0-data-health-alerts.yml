@@ -11,6 +11,7 @@ on:
     types: [completed]
 
 permissions:
+  actions: read
   contents: read
   issues: write
 
@@ -39,7 +40,7 @@ jobs:
             const symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"];
             const eventName = context.eventName;
             const run = context.payload.workflow_run;
-            const shouldCheckReport = eventName === "schedule"
+            const shouldCheckReport = eventName !== "workflow_run"
               || (run && run.name === "Generate Quant Research Report");
 
             async function getJson(path) {
@@ -92,6 +93,7 @@ jobs:
             }
 
             const updateFailureTitle = "[ALERTA] Falló la actualización horaria de datos Spot";
+            const missedScheduleTitle = "[ALERTA] No se inició una actualización horaria reciente";
             const reportFailureTitle = "[ALERTA] Falló la generación del informe cuantitativo";
             const workflowTitles = {
               "Update Binance Spot Market Data": updateFailureTitle,
@@ -115,6 +117,56 @@ jobs:
               } else {
                 await closeIssue(title, `Recuperado: ${run.name} finalizó correctamente. Ejecución: ${run.html_url}`);
               }
+            }
+
+            // Detect a missed hourly collector schedule even when no workflow_run
+            // event exists. This check still needs the monitor itself to start.
+            const MAX_SCHEDULE_AGE_MS = 120 * 60 * 1000;
+            let scheduleProblems = [];
+            try {
+              const { data } = await github.rest.actions.listWorkflowRunsForRepo({
+                owner, repo, event: "schedule", per_page: 100
+              });
+              const latestUpdate = data.workflow_runs
+                .filter(item => item.name === "Update Binance Spot Market Data")
+                .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+              if (!latestUpdate) {
+                scheduleProblems.push("No se encontró ninguna ejecución schedule del recolector horario.");
+              } else {
+                const scheduledAt = Date.parse(latestUpdate.created_at);
+                if (!Number.isFinite(scheduledAt)) {
+                  scheduleProblems.push("La última ejecución schedule del recolector tiene created_at inválido.");
+                } else {
+                  const age = nowMs - scheduledAt;
+                  if (age > MAX_SCHEDULE_AGE_MS) {
+                    scheduleProblems.push(
+                      `la última ejecución schedule del recolector tiene ${(age / 60000).toFixed(1)} min (máximo 120)`
+                    );
+                  }
+                }
+              }
+            } catch (error) {
+              scheduleProblems.push(`no se pudo consultar el historial schedule de GitHub Actions: ${error.message}`);
+            }
+
+            if (scheduleProblems.length) {
+              if (await hasOpenIssue(updateFailureTitle)) {
+                core.info("The scheduled-run gap is covered by the existing update-workflow failure issue.");
+              } else {
+                await openIssue(missedScheduleTitle, [
+                  "No se observó una ejecución schedule reciente del recolector horario.",
+                  "",
+                  `- Comprobado UTC: ${new Date(nowMs).toISOString()}`,
+                  ...scheduleProblems.map(problem => `- ${problem}`),
+                  "",
+                  "Verificar los schedules, la actividad del repositorio y las ejecuciones de GitHub Actions. Este monitor no puede detectar que él mismo haya dejado de ejecutarse."
+                ].join("\n"));
+              }
+            } else {
+              await closeIssue(
+                missedScheduleTitle,
+                `Recuperado: hay una ejecución schedule reciente del recolector al ${new Date(nowMs).toISOString()}.`
+              );
             }
 
             let manifest = null;
@@ -160,8 +212,8 @@ jobs:
 
             const dataTitle = "[ALERTA] Datos Spot obsoletos o inválidos";
             if (dataProblems.length) {
-              if (await hasOpenIssue(updateFailureTitle)) {
-                core.info("Suppressing duplicate stale-data issue because the market-data workflow failure is already open.");
+              if (await hasOpenIssue(updateFailureTitle) || await hasOpenIssue(missedScheduleTitle)) {
+                core.info("Suppressing duplicate stale-data issue because a collector failure or missed-schedule issue is already open.");
               } else {
                 await openIssue(dataTitle, [
                   "El monitor de Fase 0 detectó que el snapshot de market-data no supera el control operativo.",
