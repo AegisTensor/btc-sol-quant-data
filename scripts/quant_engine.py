@@ -15,7 +15,7 @@ import math
 import statistics
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +30,9 @@ REQUIRED_FIELDS = (
     "taker_buy_quote_asset_volume",
 )
 ACCEPTED_QUALITY = {"HEALTHY", "KNOWN_MARKET_HALT"}
-ENGINE_VERSION = "0.1.0"
+ENGINE_VERSION = "0.1.1"
+MAX_1H_DATA_AGE_MINUTES = 75.0
+MAX_CLOCK_SKEW_SECONDS = 120.0
 
 
 class DataGateError(ValueError):
@@ -170,6 +172,102 @@ def validate_manifest_dataset(
         "last_close_utc": bars[-1].close_time_utc,
         "sha256": actual_hash,
         "known_market_halt_ids": quality.get("known_market_halt_ids", []),
+    }
+
+
+
+def _parse_utc_timestamp(value: Any, field: str) -> datetime:
+    """Parse an ISO-8601 timestamp that must include an explicit UTC offset."""
+    if not isinstance(value, str) or not value.strip():
+        raise DataGateError(f"Manifest field {field} must be a non-empty ISO-8601 timestamp")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise DataGateError(f"Manifest field {field} is not a valid ISO-8601 timestamp") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise DataGateError(f"Manifest field {field} must include an explicit UTC offset")
+    return parsed.astimezone(timezone.utc)
+
+
+def validate_runtime_freshness(
+    manifest: dict[str, Any],
+    one_hour_bars_by_symbol: dict[str, list[Candle]],
+    *,
+    now_utc: datetime | None = None,
+    max_age_minutes: float = MAX_1H_DATA_AGE_MINUTES,
+    allow_stale_snapshot: bool = False,
+) -> dict[str, Any]:
+    """Validate runtime freshness; optionally record, but do not reject, a stale backtest snapshot."""
+    if not math.isfinite(max_age_minutes) or max_age_minutes <= 0:
+        raise ValueError("max_age_minutes must be a positive finite number")
+
+    checked_at = now_utc or datetime.now(timezone.utc)
+    if not isinstance(checked_at, datetime):
+        raise DataGateError("Analysis clock must be a timezone-aware datetime")
+    if checked_at.tzinfo is None or checked_at.utcoffset() is None:
+        raise DataGateError("Analysis clock must include an explicit UTC offset")
+    checked_at = checked_at.astimezone(timezone.utc)
+
+    generated_at = _parse_utc_timestamp(manifest.get("generated_at_utc"), "generated_at_utc")
+    binance_time = _parse_utc_timestamp(
+        manifest.get("binance_server_time_utc"), "binance_server_time_utc"
+    )
+    clock_tolerance = timedelta(seconds=MAX_CLOCK_SKEW_SECONDS)
+    if generated_at > checked_at + clock_tolerance:
+        raise DataGateError("Manifest generated_at_utc is in the future relative to the analysis clock")
+    if binance_time > checked_at + clock_tolerance:
+        raise DataGateError("Manifest binance_server_time_utc is in the future relative to the analysis clock")
+
+    manifest_age_minutes = (checked_at - generated_at).total_seconds() / 60.0
+    stale_reasons: list[str] = []
+    if manifest_age_minutes > max_age_minutes:
+        stale_reasons.append(
+            f"manifest_age_minutes={manifest_age_minutes:.2f} exceeds {max_age_minutes:.2f}"
+        )
+
+    candle_ages: dict[str, float] = {}
+    candle_closes: dict[str, datetime] = {}
+    for symbol in ASSETS:
+        bars = one_hour_bars_by_symbol.get(symbol)
+        if not bars:
+            raise DataGateError(f"Missing latest closed 1h candle for {symbol}")
+        last_close = _parse_utc_timestamp(bars[-1].close_time_utc, f"{symbol} 1h close_time_utc")
+        age_seconds = (checked_at - last_close).total_seconds()
+        if age_seconds < -MAX_CLOCK_SKEW_SECONDS:
+            raise DataGateError(f"{symbol} 1h latest candle close is in the future")
+        age_minutes = max(0.0, age_seconds / 60.0)
+        if age_minutes > max_age_minutes:
+            stale_reasons.append(
+                f"{symbol}_1h_age_minutes={age_minutes:.2f} exceeds {max_age_minutes:.2f}"
+            )
+        candle_ages[symbol] = age_minutes
+        candle_closes[symbol] = last_close
+
+    if len(set(candle_closes.values())) != 1:
+        raise DataGateError("1h latest closed candles are not aligned across the four assets")
+
+    if stale_reasons and not allow_stale_snapshot:
+        raise DataGateError(
+            "Snapshot is stale at analysis time: " + "; ".join(stale_reasons)
+        )
+
+    last_close = next(iter(candle_closes.values()))
+    return {
+        "status": "STALE_ALLOWED" if stale_reasons else "CURRENT",
+        "stale_snapshot_override_requested": allow_stale_snapshot,
+        "stale_snapshot_override_used": bool(stale_reasons and allow_stale_snapshot),
+        "stale_reasons": stale_reasons,
+        "checked_at_utc": checked_at.isoformat(),
+        "manifest_generated_at_utc": generated_at.isoformat(),
+        "binance_server_time_utc": binance_time.isoformat(),
+        "manifest_age_minutes": round(manifest_age_minutes, 3),
+        "last_closed_1h_candle_close_utc": last_close.isoformat(),
+        "data_age_minutes": round(max(candle_ages.values()), 3),
+        "data_age_minutes_by_asset": {
+            symbol: round(age, 3) for symbol, age in candle_ages.items()
+        },
+        "max_allowed_data_age_minutes": max_age_minutes,
+        "clock_skew_tolerance_seconds": MAX_CLOCK_SKEW_SECONDS,
     }
 
 
@@ -395,6 +493,7 @@ def analyse(
     manifest_path: Path,
     account_equity_usdt: float | None = None,
     risk_per_trade_pct: float = 1.0,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Analyse all 4x3 datasets; fail closed if any input fails the data gate."""
     if account_equity_usdt is not None and account_equity_usdt <= 0:
@@ -442,6 +541,12 @@ def analyse(
                 f"{interval}: assets are not aligned to the same last-closed candle: "
                 + ", ".join(f"{symbol}={value}" for symbol, value in close_times.items())
             )
+
+    data_freshness = validate_runtime_freshness(
+        manifest,
+        {symbol: loaded[symbol]["1h"] for symbol in ASSETS},
+        now_utc=now_utc,
+    )
 
     returns = {
         symbol: timeframe_stats[symbol]["1h"]["return_24h"]
@@ -530,9 +635,10 @@ def analyse(
         }
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "engine_version": ENGINE_VERSION,
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_at_utc": data_freshness["checked_at_utc"],
+        "data_freshness": data_freshness,
         "market": "Binance Spot",
         "universe": list(ASSETS),
         "primary_timeframe": "1h",
@@ -543,7 +649,8 @@ def analyse(
             "risk_reward_reference": 2.0,
             "risk_per_trade_pct": risk_per_trade_pct,
             "account_equity_provided": account_equity_usdt is not None,
-            "data_quality_gate": "HEALTHY or KNOWN_MARKET_HALT and CURRENT freshness; CSV hash must match manifest",
+            "data_quality_gate": "HEALTHY or KNOWN_MARKET_HALT and manifest/CSV hashes must match",
+            "runtime_freshness_gate": f"analysis-time UTC clock; manifest and latest 1h candle age <= {MAX_1H_DATA_AGE_MINUTES:.0f} minutes",
             "gap_policy": "Indicators restart after a missing expected candle; no synthetic or forward-filled prices",
             "fees_slippage_included": False,
             "portfolio_aggregation": False,

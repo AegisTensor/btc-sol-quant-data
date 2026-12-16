@@ -50,7 +50,9 @@ Antes de evaluar configuraciones, verifica que los doce datasets estén presente
 - freshness_status = CURRENT.
 - Hash SHA-256 y cantidad de filas coinciden con el manifiesto.
 - Las cuatro series de cada temporalidad terminan en el mismo cierre UTC.
+- El manifiesto y la última vela 1H cerrada tienen como máximo 75 minutos de antigüedad respecto del reloj actual; el reloj futuro tiene una tolerancia máxima de 120 segundos.
 - El informe y el motor corresponden a la misma generación de datos.
+- En el JSON schema v2, comprobar `data_freshness.status = CURRENT`, `checked_at_utc`, `manifest_age_minutes`, `data_age_minutes` y `data_age_minutes_by_asset`.
 
 Si falta quant_analysis.json, está obsoleto, el manifiesto no coincide, hay un estado DEGRADED, STALE o un timestamp desalineado, no generes una señal. Indica qué comprobación bloqueó el análisis y cómo actualizar el informe desde GitHub Actions.
 

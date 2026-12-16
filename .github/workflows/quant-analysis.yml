@@ -2,6 +2,9 @@ name: Generate Quant Research Report
 
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: ["Update Binance Spot Market Data"]
+    types: [completed]
 
 permissions:
   contents: read
@@ -13,6 +16,7 @@ concurrency:
 
 jobs:
   generate-report:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

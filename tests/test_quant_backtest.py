@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import csv
+import hashlib
+import json
 import sys
+import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +50,114 @@ def make_bar(
         close_time_utc=datetime.fromtimestamp(close_ms / 1000, timezone.utc).isoformat(),
         number_of_trades=10,
     )
+
+
+class BacktestDataGateTests(unittest.TestCase):
+    def _build_snapshot(self, root):
+        history = root / "data" / "history"
+        history.mkdir(parents=True, exist_ok=True)
+        datasets = {}
+        one_hour_bars = []
+        for symbol in qe.ASSETS:
+            for interval in qe.TIMEFRAMES:
+                bars = [
+                    make_bar(i, interval=interval, symbol=symbol)
+                    for i in range(70)
+                ]
+                if interval == "1h":
+                    one_hour_bars = bars
+                path = history / f"{symbol}_{interval}.csv"
+                with path.open("w", newline="", encoding="utf-8") as handle:
+                    writer = csv.DictWriter(handle, fieldnames=qe.REQUIRED_FIELDS)
+                    writer.writeheader()
+                    for bar in bars:
+                        writer.writerow({
+                            "symbol": bar.symbol,
+                            "interval": bar.interval,
+                            "open_time_ms": str(bar.open_time_ms),
+                            "open_time_utc": bar.open_time_utc,
+                            "open": str(bar.open),
+                            "high": str(bar.high),
+                            "low": str(bar.low),
+                            "close": str(bar.close),
+                            "volume": str(bar.volume),
+                            "close_time_ms": str(bar.close_time_ms),
+                            "close_time_utc": bar.close_time_utc,
+                            "quote_asset_volume": "1000",
+                            "number_of_trades": str(bar.number_of_trades),
+                            "taker_buy_base_asset_volume": "5",
+                            "taker_buy_quote_asset_volume": "500",
+                        })
+                datasets[f"{symbol}_{interval}"] = {
+                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "quality": {
+                        "quality_status": "HEALTHY",
+                        "freshness_status": "CURRENT",
+                        "rows": len(bars),
+                        "last_open_utc": bars[-1].open_time_utc,
+                    },
+                }
+        last_close = datetime.fromisoformat(one_hour_bars[-1].close_time_utc)
+        generated_at = last_close + timedelta(minutes=1)
+        now_utc = last_close + timedelta(minutes=10)
+        manifest = {
+            "market": "Binance Spot",
+            "api_key_used": False,
+            "trading_access_used": False,
+            "generated_at_utc": generated_at.isoformat(),
+            "binance_server_time_utc": generated_at.isoformat(),
+            "datasets": datasets,
+        }
+        manifest_path = root / "data" / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        return history, manifest_path, now_utc
+
+    def test_backtest_reports_runtime_data_age(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            history, manifest, now_utc = self._build_snapshot(Path(tmp))
+            report, _ = qb.run_backtest(history, manifest, now_utc=now_utc)
+            self.assertEqual(report["data_freshness"]["status"], "CURRENT")
+            self.assertEqual(report["data_freshness"]["data_age_minutes"], 10.0)
+
+    def test_backtest_blocks_snapshot_with_76_minute_old_candle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            history, manifest, now_utc = self._build_snapshot(Path(tmp))
+            with self.assertRaisesRegex(qe.DataGateError, "Snapshot is stale at analysis time"):
+                qb.run_backtest(
+                    history, manifest, now_utc=now_utc + timedelta(minutes=66)
+                )
+
+    def test_backtest_allows_stale_snapshot_only_with_explicit_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            history, manifest, now_utc = self._build_snapshot(Path(tmp))
+            report, _ = qb.run_backtest(
+                history,
+                manifest,
+                now_utc=now_utc + timedelta(minutes=66),
+                allow_stale_snapshot=True,
+            )
+            self.assertEqual(report["data_freshness"]["status"], "STALE_ALLOWED")
+            self.assertTrue(report["data_freshness"]["stale_snapshot_override_requested"])
+            self.assertTrue(report["data_freshness"]["stale_snapshot_override_used"])
+            self.assertTrue(report["configuration"]["allow_stale_snapshot"])
+            self.assertTrue(report["configuration"]["stale_snapshot_override_used"])
+            self.assertGreater(report["data_freshness"]["data_age_minutes"], 75.0)
+
+    def test_stale_override_does_not_allow_future_candles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            history, manifest, now_utc = self._build_snapshot(Path(tmp))
+            future_clock = now_utc - timedelta(minutes=15)
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+            payload["generated_at_utc"] = (future_clock - timedelta(minutes=1)).isoformat()
+            payload["binance_server_time_utc"] = (future_clock - timedelta(minutes=1)).isoformat()
+            manifest.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(qe.DataGateError, "latest candle close is in the future"):
+                qb.run_backtest(
+                    history,
+                    manifest,
+                    now_utc=future_clock,
+                    allow_stale_snapshot=True,
+                )
 
 
 class TimelineTests(unittest.TestCase):

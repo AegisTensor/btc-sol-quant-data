@@ -17,9 +17,12 @@ El motor verifica:
 - OHLC válidos y volúmenes no negativos.
 - Hash SHA-256 y cantidad de filas contra el manifiesto.
 - Calidad `HEALTHY` o `KNOWN_MARKET_HALT`.
-- Frescura `CURRENT`.
+- Etiqueta de frescura `CURRENT` calculada por el pipeline al descargar.
+- Frescura recalculada en el momento de análisis: `generated_at_utc`, `binance_server_time_utc` y cierre de la última vela 1H deben ser timestamps ISO-8601 con zona horaria.
+- Antigüedad máxima de 75 minutos para el manifiesto y para la última vela 1H cerrada de cada activo; tolerancia de reloj futuro de 120 segundos.
+- Las cuatro últimas velas 1H deben cerrar en el mismo timestamp.
 
-Un dataset `DEGRADED`, `STALE`, con hash distinto, incompleto o sin el histórico mínimo bloquea el análisis completo. El motor no sustituye ni repara datos.
+Un dataset `DEGRADED`, `STALE`, con hash distinto, incompleto, desalineado o con más de 75 minutos bloquea el análisis completo. La salida schema v2 incorpora `data_freshness`, `data_age_minutes`, edades por activo y `checked_at_utc`. El motor no sustituye ni repara datos.
 
 ### Tratamiento de huecos
 

@@ -33,7 +33,7 @@ HALT_12_CLOSE_MS = 1_679_661_581_646
 KNOWN_SPOT_HALT = {
     "id": "binance-spot-trading-halt-2023-03-24",
     "market": "Binance Spot",
-    "symbols": ["BTCUSDT", "SOLUSDT"],
+    "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"],
     "start_utc": "2023-03-24T11:28:00Z",
     "resume_utc": "2023-03-24T14:00:00Z",
 }
@@ -220,6 +220,21 @@ class KnownMarketHaltTests(unittest.TestCase):
             ),
             [],
         )
+
+    def test_eth_and_xrp_have_matching_halt_candle_evidence(self):
+        for symbol in ("ETHUSDT", "XRPUSDT"):
+            rows = [zero_volume_halt_candle(), candle(HALT_14_OPEN_MS)]
+            for row in rows:
+                row["symbol"] = symbol
+            result = quality(rows, STEP, known_market_halts=[KNOWN_SPOT_HALT])
+            self.assertEqual(result["quality_status"], "KNOWN_MARKET_HALT")
+            self.assertEqual(result["known_market_halt_gaps_count"], 1)
+            self.assertEqual(result["known_market_halt_close_time_anomalies_count"], 1)
+            self.assertEqual(result["unexplained_gaps_count"], 0)
+            self.assertEqual(
+                result["known_market_halt_ids"],
+                ["binance-spot-trading-halt-2023-03-24"],
+            )
 
     def test_shortened_close_outside_halt_remains_degraded(self):
         row = candle(0, close_ms=STEP // 2)

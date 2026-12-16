@@ -21,7 +21,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import quant_engine as qe  # noqa: E402
 
-BACKTEST_VERSION = "0.1.0"
+BACKTEST_VERSION = "0.1.1"
 STRATEGIES = ("momentum", "breakout", "mean_reversion", "relative_strength")
 TRADE_FIELDS = (
     "symbol", "strategy", "status", "signal_time_utc", "entry_time_utc",
@@ -430,6 +430,8 @@ def run_backtest(
     slippage_bps_per_side: float = 3.0,
     start_time_utc: str | None = None,
     end_time_utc: str | None = None,
+    now_utc: datetime | None = None,
+    allow_stale_snapshot: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Run independent 4-asset x 4-strategy simulations inside a signal window."""
     if initial_equity_usdt <= 0:
@@ -486,6 +488,15 @@ def run_backtest(
             )
             loaded[symbol][interval] = bars
             timelines[symbol][interval] = _indicator_timeline(bars)
+
+    # Backtest runs are also gated against the real analysis clock. Historical
+    # signal windows remain valid, but the source snapshot itself must be fresh.
+    data_freshness = qe.validate_runtime_freshness(
+        manifest,
+        {symbol: loaded[symbol]["1h"] for symbol in qe.ASSETS},
+        now_utc=now_utc,
+        allow_stale_snapshot=allow_stale_snapshot,
+    )
 
     # Require full cross-asset timestamp alignment, not just matching latest bars.
     for interval in qe.TIMEFRAMES:
@@ -601,10 +612,11 @@ def run_backtest(
         "1d": loaded[qe.ASSETS[0]]["1d"][end_daily_index].close_time_utc,
     }
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "backtest_version": BACKTEST_VERSION,
         "engine_version_tested": qe.ENGINE_VERSION,
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_at_utc": data_freshness["checked_at_utc"],
+        "data_freshness": data_freshness,
         "market": "Binance Spot",
         "universe": list(qe.ASSETS),
         "period": {
@@ -622,6 +634,8 @@ def run_backtest(
             "fee_bps_per_side": fee_bps_per_side,
             "half_spread_bps_per_side": half_spread_bps,
             "slippage_bps_per_side": slippage_bps_per_side,
+            "allow_stale_snapshot": allow_stale_snapshot,
+            "stale_snapshot_override_used": data_freshness["stale_snapshot_override_used"],
             "entry_fill": "next contiguous 1h candle open plus half-spread and adverse slippage",
             "exit_fill": "stop/target trigger less half-spread and adverse slippage",
             "stop_distance": "max(1.5 * ATR14 on signal candle, entry fill minus prior 10-bar swing low)",
@@ -668,6 +682,14 @@ def main() -> int:
     parser.add_argument("--slippage-bps-per-side", type=float, default=3.0)
     parser.add_argument("--start-time-utc", type=str, default=None)
     parser.add_argument("--end-time-utc", type=str, default=None)
+    parser.add_argument(
+        "--allow-stale-snapshot",
+        action="store_true",
+        help=(
+            "Allow a stale but otherwise integrity-valid snapshot for historical research. "
+            "Default behavior blocks stale data; the override is recorded in the JSON report."
+        ),
+    )
     args = parser.parse_args()
 
     try:
@@ -681,6 +703,7 @@ def main() -> int:
             slippage_bps_per_side=args.slippage_bps_per_side,
             start_time_utc=args.start_time_utc,
             end_time_utc=args.end_time_utc,
+            allow_stale_snapshot=args.allow_stale_snapshot,
         )
     except (qe.DataGateError, OSError, ValueError) as exc:
         print(f"BACKTEST BLOCKED: {exc}", file=sys.stderr)
