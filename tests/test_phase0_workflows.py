@@ -67,6 +67,7 @@ end
         self.assertIn("issues: write", workflow)
         self.assertIn("MAX_DATA_AGE_MS = 120 * 60 * 1000", workflow)
         self.assertIn("MAX_REPORT_AGE_MS = 90 * 60 * 1000", workflow)
+        self.assertIn("REPORT_BUILD_GRACE_MS = 30 * 60 * 1000", workflow)
         self.assertIn("MAX_SCHEDULE_AGE_MS = 120 * 60 * 1000", workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("actions: read", workflow)
