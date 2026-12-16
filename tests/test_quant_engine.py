@@ -4,7 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +25,7 @@ from quant_engine import (
     load_candles,
     rsi_wilder,
     validate_manifest_dataset,
+    validate_runtime_freshness,
 )
 
 
@@ -230,21 +231,28 @@ class DataGateTests(unittest.TestCase):
                         "last_open_utc": bars[-1].open_time_utc,
                     },
                 }
+        last_close = datetime.fromisoformat(
+            make_candle(69, interval="1h", symbol=ASSETS[0]).close_time_utc
+        )
+        generated_at = last_close + timedelta(minutes=1)
+        now_utc = last_close + timedelta(minutes=10)
         manifest = {
             "market": "Binance Spot",
             "api_key_used": False,
             "trading_access_used": False,
+            "generated_at_utc": generated_at.isoformat(),
+            "binance_server_time_utc": generated_at.isoformat(),
             "datasets": datasets,
         }
         manifest_path = root / "data" / "manifest.json"
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-        return history, manifest_path
+        return history, manifest_path, now_utc
 
     def test_full_analysis_requires_and_returns_all_four_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            history, manifest_path = self._build_full_manifest(root)
-            result = analyse(history, manifest_path)
+            history, manifest_path, now_utc = self._build_full_manifest(root)
+            result = analyse(history, manifest_path, now_utc=now_utc)
             self.assertEqual(set(result["assets"]), set(ASSETS))
             self.assertEqual(len(result["source_validation"]), 4)
             self.assertIn("fees_slippage_included", result["methodology"])
@@ -256,9 +264,51 @@ class DataGateTests(unittest.TestCase):
     def test_full_analysis_blocks_cross_asset_timestamp_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            history, manifest_path = self._build_full_manifest(root, misalign_eth_1h=True)
+            history, manifest_path, now_utc = self._build_full_manifest(root, misalign_eth_1h=True)
             with self.assertRaisesRegex(DataGateError, "not aligned"):
-                analyse(history, manifest_path)
+                analyse(history, manifest_path, now_utc=now_utc)
+
+    def test_full_analysis_blocks_latest_candle_older_than_75_minutes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history, manifest_path, now_utc = self._build_full_manifest(root)
+            with self.assertRaisesRegex(DataGateError, "1h data is stale at analysis time"):
+                analyse(history, manifest_path, now_utc=now_utc + timedelta(minutes=66))
+
+    def test_runtime_freshness_accepts_exactly_75_minutes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bars_by_symbol = {}
+            for symbol in ASSETS:
+                _, bars = self._write_dataset(root, symbol, "1h")
+                bars_by_symbol[symbol] = bars
+            last_close = datetime.fromisoformat(bars_by_symbol[ASSETS[0]][-1].close_time_utc)
+            now_utc = last_close + timedelta(minutes=75)
+            manifest = {
+                "generated_at_utc": (now_utc - timedelta(minutes=1)).isoformat(),
+                "binance_server_time_utc": (now_utc - timedelta(minutes=1)).isoformat(),
+            }
+            result = validate_runtime_freshness(
+                manifest, bars_by_symbol, now_utc=now_utc
+            )
+            self.assertEqual(result["status"], "CURRENT")
+            self.assertEqual(result["data_age_minutes"], 75.0)
+
+    def test_runtime_freshness_rejects_naive_manifest_timestamp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bars_by_symbol = {}
+            for symbol in ASSETS:
+                _, bars = self._write_dataset(root, symbol, "1h")
+                bars_by_symbol[symbol] = bars
+            last_close = datetime.fromisoformat(bars_by_symbol[ASSETS[0]][-1].close_time_utc)
+            now_utc = last_close + timedelta(minutes=10)
+            manifest = {
+                "generated_at_utc": now_utc.replace(tzinfo=None).isoformat(),
+                "binance_server_time_utc": now_utc.isoformat(),
+            }
+            with self.assertRaisesRegex(DataGateError, "explicit UTC offset"):
+                validate_runtime_freshness(manifest, bars_by_symbol, now_utc=now_utc)
 
     def test_loader_checks_iso_timestamps_against_epoch_milliseconds(self):
         with tempfile.TemporaryDirectory() as tmp:
