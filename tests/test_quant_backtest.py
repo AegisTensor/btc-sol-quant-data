@@ -146,11 +146,16 @@ class BacktestDataGateTests(unittest.TestCase):
     def test_stale_override_does_not_allow_future_candles(self):
         with tempfile.TemporaryDirectory() as tmp:
             history, manifest, now_utc = self._build_snapshot(Path(tmp))
+            future_clock = now_utc - timedelta(minutes=15)
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+            payload["generated_at_utc"] = (future_clock - timedelta(minutes=1)).isoformat()
+            payload["binance_server_time_utc"] = (future_clock - timedelta(minutes=1)).isoformat()
+            manifest.write_text(json.dumps(payload), encoding="utf-8")
             with self.assertRaisesRegex(qe.DataGateError, "latest candle close is in the future"):
                 qb.run_backtest(
                     history,
                     manifest,
-                    now_utc=now_utc - timedelta(minutes=15),
+                    now_utc=future_clock,
                     allow_stale_snapshot=True,
                 )
 
