@@ -8,11 +8,11 @@
 4. El análisis descarga el snapshot ya publicado, verifica sus hashes y calidad, aplica el control de frescura de runtime y publica `reports/quant_analysis.json` en `market-data`.
 5. Ambos workflows comparten el grupo de concurrencia `market-data-update`, para serializar las publicaciones en la rama de datos.
 
-La generación manual del informe sigue disponible mediante `workflow_dispatch`.
+La generación manual del informe sigue disponible mediante `workflow_dispatch`. El monitor de salud también permite `workflow_dispatch` para una comprobación manual.
 
 ## Data gate de runtime
 
-El motor de análisis y el backtester verifican el snapshot contra el reloj UTC al comenzar:
+El motor de análisis y el backtester, por defecto, verifican el snapshot contra el reloj UTC al comenzar:
 
 - `generated_at_utc` del manifiesto: máximo 75 minutos.
 - Última vela 1H cerrada de BTCUSDT, ETHUSDT, SOLUSDT y XRPUSDT: máximo 75 minutos.
@@ -20,19 +20,37 @@ El motor de análisis y el backtester verifican el snapshot contra el reloj UTC 
 - Los timestamps deben incluir zona horaria; timestamps futuros superiores a 120 segundos bloquean el proceso.
 - Se mantienen las comprobaciones previas de hash SHA-256, filas, calidad y alineación.
 
-El JSON del motor y del backtester usa schema v2 e incluye `data_freshness`, `checked_at_utc`, `manifest_age_minutes`, `data_age_minutes` y las edades por activo. El backtest histórico sigue utilizando sus ventanas temporales seleccionadas, pero no puede partir de un snapshot actual obsoleto.
+El JSON del motor y del backtester usa schema v2 e incluye `data_freshness`, `checked_at_utc`, `manifest_age_minutes`, `data_age_minutes` y las edades por activo.
 
-## Alertas
+### Backtest histórico con snapshot antiguo
+
+Por defecto, el backtester también bloquea snapshots con más de 75 minutos. Para repetir un backtest histórico con un snapshot archivado, la excepción debe solicitarse explícitamente:
+
+```bash
+python scripts/quant_backtest.py \
+  --history-dir /ruta/al/snapshot/data/history \
+  --manifest /ruta/al/snapshot/data/manifest.json \
+  --allow-stale-snapshot
+```
+
+El JSON registra `configuration.allow_stale_snapshot`, `data_freshness.status=STALE_ALLOWED`, `stale_snapshot_override_requested`, `stale_snapshot_override_used` y las razones de antigüedad. El override solo relaja la antigüedad del manifiesto y de las últimas velas; no desactiva hashes, calidad, esquema, alineación, timestamps con zona horaria ni el rechazo de velas/timestamps futuros. No está disponible en el motor de señales ni como opción predeterminada.
+
+## Alertas operativas
 
 `.github/workflows/phase0-data-health-alerts.yml`:
 
-- Se ejecuta cada 15 minutos y al completarse los workflows de actualización o análisis.
-- Comprueba la edad del manifiesto y de las últimas velas 1H (máximo 75 minutos).
-- Comprueba que el informe exista, corresponda al `generated_at_utc` del manifiesto actual y no tenga más de 90 minutos cuando corresponde validar el informe.
+- Se ejecuta cada 15 minutos, al completarse los workflows de actualización o análisis y manualmente.
+- Usa un umbral operativo de 120 minutos para la antigüedad del manifiesto y las últimas velas 1H. Este umbral es deliberadamente más amplio que el data gate de 75 minutos: el recolector horario se programa al minuto :17 y el monitor puede ejecutarse al :15, antes de la siguiente actualización prevista.
+- El límite de antigüedad del informe permanece en 90 minutos y también debe corresponder al manifiesto actual.
 - Reacciona ante fallos de los workflows.
 - Abre o actualiza incidencias de GitHub para alertas activas y las cierra con un comentario cuando se recupera el servicio.
+- Si ya existe una incidencia abierta por fallo del workflow de actualización, suprime la incidencia separada de datos obsoletos para evitar dos alertas por la misma causa. Aplica el mismo criterio al fallo del workflow de análisis y la alerta de informe obsoleto.
 
 Las alertas se publican como Issues en este repositorio; los usuarios deben tener activadas las notificaciones de GitHub para recibir avisos. El monitor no envía mensajes a Binance ni ejecuta operaciones.
+
+### Límite de independencia del monitor
+
+El evento `workflow_run` permite detectar que un workflow de actualización o análisis terminó con error, incluso cuando se inició por `schedule`. El chequeo programado puede detectar manifiestos que envejecen si se ejecuta. Sin embargo, el monitor sigue dependiendo de GitHub Actions: si GitHub deja de iniciar silenciosamente tanto el recolector como el propio monitor, no existe una señal interna capaz de detectarlo. Para garantizar detección de ausencia de ejecuciones del monitor se necesita un servicio externo de uptime que consulte GitHub Actions y notifique fuera de GitHub; ese servicio no está configurado por este PR y no se debe afirmar que existe.
 
 ## Evento de interrupción del 24/03/2023
 
