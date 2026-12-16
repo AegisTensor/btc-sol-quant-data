@@ -82,6 +82,7 @@ end
 
     def test_backtest_override_is_explicit_and_recorded(self):
         source = self._read("scripts/quant_backtest.py")
+        self.assertIn('BACKTEST_VERSION = "0.1.1"', source)
         self.assertIn('"--allow-stale-snapshot"', source)
         self.assertIn('"allow_stale_snapshot": allow_stale_snapshot', source)
         self.assertIn('"stale_snapshot_override_used": data_freshness["stale_snapshot_override_used"]', source)
