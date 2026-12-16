@@ -16,7 +16,7 @@
       "classification": "CONFIRMED_EXCHANGE_WIDE_TRADING_HALT",
       "reason": "Spot trading was suspended after a matching-engine bug involving trailing-stop orders; trading resumed at 14:00 UTC.",
       "handling": "Do not synthesize or forward-fill candles inside the halt. Exclude the affected interval and account for the discontinuity at the resumption boundary in time-based indicators and backtests.",
-      "evidence_notes": "Binance states spot trading was disabled at 11:27 UTC and resumed at 14:00 UTC. Binance Public Data maintainers document no BTCUSDT bars from 12:40 to 13:59, a zero-trade 12:00 1h candle with an early close_time, and recommend treating 11:28–14:00 UTC as a halt. This project applies the confirmed Spot-wide event to its BTCUSDT and SOLUSDT datasets.",
+      "evidence_notes": "Binance states Spot trading was disabled at 11:27 UTC and resumed at 14:00 UTC. Binance Public Data maintainers document the BTCUSDT gap and truncated zero-trade 12:00 1h candle. Independently, this repository's market-data snapshot contains the same per-symbol pattern for BTCUSDT, ETHUSDT, SOLUSDT, and XRPUSDT: a zero-trade 12:00 candle with an early close_time (approximately 12:39 UTC), no 13:00 candle, and trading data resuming at 14:00 UTC. The exchange-wide classification is supported by Binance's incident notices; the four-symbol dataset observations are recorded in the corresponding CSV histories and manifest.",
       "sources": [
         {
           "label": "Binance official incident explanation",
