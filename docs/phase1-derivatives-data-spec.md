@@ -284,21 +284,23 @@ Política de repositorio:
 
 ## 6. Frecuencia, límites y recuperación de errores
 
-Frecuencias iniciales a validar después del diagnóstico:
+Frecuencias de diseño para una futura etapa de captura, pendientes de aprobación posterior al diagnóstico:
 
-| Trabajo | Cadencia de diseño | Observaciones |
-|---|---|---|
-| exchangeInfo, universo y anuncios | Diario; además tras detección de cambio | Guardar cada snapshot para el histórico del universo. |
-| ticker/24hr y bookTicker | Cada 15 min para universo candidato | El ticker sin símbolo devuelve todos; observar peso agregado. |
-| Depth snapshot | Cada 5–15 min para shortlist reducida | No crear histórico de libro completo ni capturar todos los símbolos por defecto. |
-| OI hist, basis, global L/S y taker | Cada 15 min, período 15m | Son series de ventana corta; priorizar continuidad. |
-| openInterest instantáneo y premiumIndex | Cada 1–5 min solo para shortlist, si coste/limitación lo permite | Snapshot actual; no hace falta capturar todo el universo sin medir volumen. |
-| Funding rate y fundingInfo | Incremental al menos cada hora y al detectar cambios/horas de funding | Consultar desde último fundingTime con pequeño solapamiento idempotente. El intervalo puede variar. |
-| Klines 1h | Después de cada cierre horario | Reconsultar una barra previa para reconciliar retrasos. |
-| Klines 4h/1d | Después de cada cierre correspondiente | Confirmar cierre por hora de Binance. |
-| Backfill de archivo oficial | Diario para archivos diarios; mensual para reconciliación | Binance indica publicación diaria al día siguiente y mensual el primer lunes. |
+| Trabajo | Cobertura | Cadencia de diseño | Observaciones |
+|---|---|---|---|
+| exchangeInfo y eventos del universo | Todos los perpetuos USDT | Diario y al detectar cambios | Snapshot completo append-only para identificar altas, suspensiones y deslistados. |
+| ticker/24hr | Todos los perpetuos USDT | Cada 15–60 min a evaluar | Solicitar conjunto completo en una petición si el endpoint lo admite; conservar quoteVolume, priceChangePercent y trade count. |
+| Klines contrato 1h/4h/1d | Todos los perpetuos USDT | Después de cada cierre del intervalo | Sin 1m ni aggTrades. Verificar peso/coste antes de congelar la cadencia. |
+| Mark/index/premium klines | Shortlist de 25–50 | 1h/4h/1d al cierre, si se confirma su valor/coste | No ampliar a todo el universo sin medir pesos y storage. |
+| OI hist, basis, global L/S y taker | Shortlist de 25–50 | Cada 15 min, período 15m, sujeto a límite y continuidad | Captura prioritaria por retención REST de solo 30 días. |
+| openInterest, premiumIndex y funding | Shortlist de 25–50 | 15–60 min o según actualización real | Snapshot/último funding; no fingir histórico continuo donde el endpoint no lo entrega. |
+| bookTicker y depth | Shortlist de 25–50 | bookTicker 1–5 min; depth 5–15 min para muestra reducida | Los datos son snapshots, no archivo de order-book completo. |
+| Captura bajo demanda | Cualquier símbolo que dispare un evento | Tras el evento, consultar historial disponible y comenzar observación adicional | Ejemplo: variación porcentual grande en 24h o aumento atípico de volumen. Los umbrales se decidirán tras medir distribuciones; no quedan fijados aquí. |
+| Backfill de archivo oficial | Todos los símbolos/intervalos con objeto disponible | Diario para archivos diarios; reconciliación mensual | Verificar existencia y checksum antes de confirmar cobertura. |
 
-El scheduler de GitHub Actions no es un reloj de mercado. Los schedules pueden retrasarse; la cadencia propuesta no garantiza capturas métricas de 15m cada 15 minutos. Si las pruebas detectan huecos, reducir el alcance de símbolos o mover esas series a un colector persistente autorizado. Los jobs deben ser idempotentes y hacer upsert por clave natural, con pequeño solapamiento temporal.
+La shortlist profunda se recalcula de forma reproducible usando quoteVolume 24h en USDT como ranking inicial y se registra en selected_symbols.json; el tamaño operativo queda entre 25 y 50 símbolos. Es un ranking para priorizar recolección, no filtro de trading. Un evento de alerta puede añadir temporalmente un símbolo fuera de la shortlist; registrar motivo, hora de entrada y salida de la lista.
+
+El scheduler de GitHub Actions no es un reloj de mercado. Sus horarios pueden retrasarse; una cadencia configurada a 15 min no garantiza captura cada 15 min. Si no se demuestra continuidad para métricas de ventana corta, reducir el alcance o, tras aprobación, evaluar un colector persistente en región permitida. No declarar completa una serie con huecos.
 
 Gestión de límites:
 
