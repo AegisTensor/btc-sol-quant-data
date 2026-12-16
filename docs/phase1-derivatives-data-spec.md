@@ -320,8 +320,7 @@ GitHub-hosted jobs tienen un límite documentado de ejecución de 6 horas. Un jo
 
 El stream público USDⓈ-M !forceOrder@arr es un **snapshot parcial**: como máximo emite la orden de liquidación más grande por símbolo dentro de cada ventana de 1.000 ms y no emite evento cuando no hay orden en esa ventana. No representa todas las liquidaciones. **Las liquidaciones no son requisito de Fase 1** y no se añadirá stream, endpoint ni infraestructura para ellas en esta etapa. La captura realtime de liquidaciones queda fuera del alcance explícitamente aprobado.
 
-Si en otra fase se solicitara captura continua de otros streams públicos, se requeriría un proceso WebSocket persistente y autorizado, separado de los workflows batch, con reconexión, control de secuencias, persistencia append-only, heartbeat independiente y gestión de backpressure. No se implementa ni se evalúa ahora.
-
+Si en otra fase se solicitara captura continua de otros streams públicos, se requeriría un proceso WebSocket persistente y autorizado, separado de workflows batch, con reconexión, control de secuencias, persistencia append-only, heartbeat independiente y gestión de backpressure. No se implementa ni se evalúa ahora.
 
 ## 8. Plan de pruebas
 
