@@ -21,7 +21,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 import quant_engine as qe  # noqa: E402
 
-BACKTEST_VERSION = "0.1.0"
+BACKTEST_VERSION = "0.1.1"
 STRATEGIES = ("momentum", "breakout", "mean_reversion", "relative_strength")
 TRADE_FIELDS = (
     "symbol", "strategy", "status", "signal_time_utc", "entry_time_utc",
