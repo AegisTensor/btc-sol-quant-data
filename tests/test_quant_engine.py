@@ -272,7 +272,7 @@ class DataGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             history, manifest_path, now_utc = self._build_full_manifest(root)
-            with self.assertRaisesRegex(DataGateError, "1h data is stale at analysis time"):
+            with self.assertRaisesRegex(DataGateError, "Snapshot is stale at analysis time"):
                 analyse(history, manifest_path, now_utc=now_utc + timedelta(minutes=66))
 
     def test_runtime_freshness_accepts_exactly_75_minutes(self):
