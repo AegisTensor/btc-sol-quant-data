@@ -41,7 +41,7 @@ El JSON registra `configuration.allow_stale_snapshot`, `data_freshness.status=ST
 
 - Se ejecuta cada 15 minutos, al completarse los workflows de actualización o análisis y manualmente.
 - Usa un umbral operativo de 120 minutos para la antigüedad del manifiesto y las últimas velas 1H. Este umbral es deliberadamente más amplio que el data gate de 75 minutos: el recolector horario se programa al minuto :17 y el monitor puede ejecutarse al :15, antes de la siguiente actualización prevista.
-- El límite de antigüedad del informe permanece en 90 minutos y también debe corresponder al manifiesto actual.
+- El informe debe tener como máximo 90 minutos y corresponder al manifiesto actual. En chequeos por schedule/manual se da una ventana de gracia de 30 minutos tras la actualización del manifiesto para permitir que termine el workflow de análisis; el evento de finalización del propio workflow de análisis se valida de inmediato.
 - Reacciona ante fallos de los workflows.
 - Consulta el historial de GitHub Actions y abre una alerta si no detecta una ejecución `schedule` reciente del recolector en 120 minutos, incluso cuando no llegó un evento `workflow_run`.
 - Abre o actualiza incidencias de GitHub para alertas activas y las cierra con un comentario cuando se recupera el servicio.
