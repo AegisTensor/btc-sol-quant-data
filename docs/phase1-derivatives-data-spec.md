@@ -259,24 +259,28 @@ Un override de datos obsoletos, si en el futuro se habilita en una herramienta p
 
 ### 5.5 Estimación de tamaño y almacenamiento
 
-Estimación inicial, **no medición del archivo real**: aproximadamente 7 años de historia a 1h/4h/1d producen ~79.000 barras por símbolo y familia. Con CSV de ~120–160 bytes por fila para klines de contrato, el histórico base supone unos 10–13 MB sin comprimir por símbolo. Añadir mark/index/premium puede llevar las cuatro familias a aproximadamente **25–35 MB sin comprimir por símbolo**.
+La estimación previa por 25/100/250 símbolos se debe recalcular con el universo real y la nueva separación de cobertura. Como orden de magnitud, 7 años de klines 1h/4h/1d generan ~79.000 barras por símbolo y familia. La captura base para todo el universo incluye OHLCV 1h/4h/1d y snapshots ligeros (exchangeInfo/ticker 24h); mark/index/premium y métricas profundas se limitan inicialmente a la shortlist de 25–50 contratos.
 
-| Universo orientativo | OHLCV + mark/index/premium, estimado sin comprimir |
-|---:|---:|
-| 25 contratos | 0,6–0,9 GB |
-| 100 contratos | 2,5–3,5 GB |
-| 250 contratos | 6,3–8,8 GB |
+**No se ha medido todavía el volumen de archivos reales.** Antes de aprobar un bucket se medirá, con al menos 3 muestras (contrato líquido, contrato de menor liquidez y contrato deslistado), tamaño CSV/Parquet, tamaño gzip/zstd, bytes por día/mes, cantidad de objetos, crecimiento de retención y coste de recuperar un año de datos. Proyectar:
+- Base: número real de perpetuos USDT × klines 1h/4h/1d + snapshots de universo.
+- Profundo: 25–50 símbolos × frecuencia aprobada de OI/basis/funding/ratios/taker/book.
+- Crecimiento de nuevos contratos, retención y copias/versiones.
 
-ZIP/gzip reducirá el tamaño, pero el ratio real debe medirse con muestras. Estas cifras excluyen 1m, aggTrades, snapshots frecuentes de libro, depth e histórico de diff WebSocket; esas familias pueden multiplicar el volumen. El histórico 1m de todo el universo no forma parte del baseline.
+**Propuesta barata/gratuita a evaluar, sin elegir proveedor todavía:**
 
-Propuesta de almacenamiento:
+| Opción | Cuota gratuita/precio oficial consultado 16/12/2026 | Ventajas | Secretos/variables que exigiría el futuro uploader |
+|---|---|---|---|
+| **Cloudflare R2 Standard (preferida para prueba)** | 10 GB-month, 1 millón de operaciones Class A y 10 millones Class B por mes; egress gratuito. Sobre cuota, el precio estándar pasa a USD 0,0185/GB-month para altas nuevas desde 01/01/2027; suscripciones existentes conservan USD 0,015 hasta 15/03/2027. | API S3 compatible, sin egress, cuota gratuita suficiente para medir una muestra inicial. | Secretos: R2_ACCESS_KEY_ID y R2_SECRET_ACCESS_KEY. Variables no secretas: R2_ACCOUNT_ID, R2_BUCKET, R2_ENDPOINT y R2_REGION=auto. Crear credencial Object Read & Write limitada a un bucket/prefijo, no una clave global de cuenta. |
+| **Backblaze B2 Standard (alternativa)** | Primeros 10 GB gratuitos; tarifa publicada desde USD 6,95/TB/mes; egress gratuito hasta 3× el almacenamiento mensual promedio y luego USD 0,01/GB según la página de precios vigente. | S3-compatible y coste de almacenamiento bajo; útil como comparación real de coste. | Secretos: B2_APPLICATION_KEY_ID y B2_APPLICATION_KEY. Variables: bucket, endpoint y región. Clave limitada al bucket y permisos mínimos. |
 
+R2 documenta la API compatible con S3 y la generación de Access Key ID/Secret Access Key limitadas a buckets específicos; B2 requiere Application Key ID/Application Key. Las credenciales no se crearán ahora. Si en el futuro se aprueba R2/B2, se guardarán en GitHub Actions Secrets/Environment protegidos, nunca en el repositorio, logs ni artifacts; variables como account ID, bucket y endpoint se guardarán como configuración no secreta. El workflow de diagnóstico actual no requiere ninguno de estos secretos.
+
+Política de repositorio:
 - GitHub main: código, tests y documentación.
-- GitHub market-data: manifiestos, informes de salud, snapshots pequeños, metadatos de universo y ejemplos acotados.
-- Almacenamiento de objetos externo con versionado/lifecycle (S3-compatible/R2 u opción aprobada) para CSV/Parquet/ZIP del histórico; el repositorio guarda path lógico, tamaño, ETag/checksum y SHA-256.
-- No usar Git LFS ni commits diarios de varios GB como archivo principal sin medir límites, coste y restauración. Si no se aprueba almacenamiento externo, limitar explícitamente universo/histórico; nunca truncar datos silenciosamente.
+- GitHub market-data: manifiesto pequeño, informes de salud, snapshots pequeños y metadatos del universo. No subir datasets grandes ni históricos acumulativos.
+- Almacenamiento de objetos externo con versionado/lifecycle para CSV/Parquet/ZIP; en Git guardar solo índice lógico, tamaño, ETag/checksum y SHA-256.
+- No usar Git LFS ni commits diarios de varios GB como archivo principal. Medir antes de elegir y aprobar un presupuesto/tope de gasto y política de retención.
 
-Antes de cerrar arquitectura, medir 1 símbolo líquido, 1 reciente y 1 deslistado, con klines, tres series de precio y métricas, comprimiendo y midiendo bytes.
 
 ## 6. Frecuencia, límites y recuperación de errores
 
