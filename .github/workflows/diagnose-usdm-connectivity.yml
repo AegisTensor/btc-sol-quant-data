@@ -1,0 +1,242 @@
+name: Diagnose USD-M Futures connectivity
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  connectivity:
+    name: Public endpoint connectivity diagnostic
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe Binance USD-M REST and Public Data
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          python - <<'PY'
+          import json
+          import os
+          import socket
+          import ssl
+          import time
+          from datetime import datetime, timezone
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlparse
+          from urllib.request import Request, urlopen
+
+          USER_AGENT = "QuantLab-USD-M-connectivity-diagnostic/1.0"
+          FAPI_URL = "https://fapi.binance.com/fapi/v1/time"
+          ARCHIVE_URL = (
+              "https://data.binance.vision/data/futures/um/daily/klines/"
+              "BTCUSDT/1h/BTCUSDT-1h-2025-01-01.zip.CHECKSUM"
+          )
+
+          def utc_now():
+              return datetime.now(timezone.utc).isoformat()
+
+          def probe(label, url, expect_server_time=False):
+              host = urlparse(url).hostname
+              result = {
+                  "label": label,
+                  "url": url,
+                  "host": host,
+                  "checked_at_utc": utc_now(),
+                  "dns_ok": False,
+                  "dns_addresses": [],
+                  "tls_ok": False,
+                  "tls_version": None,
+                  "http_status": None,
+                  "elapsed_ms": None,
+                  "response_bytes": 0,
+                  "response_preview": None,
+                  "server_time_ms": None,
+                  "clock_skew_ms": None,
+                  "reachable": False,
+                  "error_class": None,
+                  "error_message": None,
+              }
+
+              try:
+                  infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+                  result["dns_addresses"] = sorted({
+                      item[4][0] for item in infos if item and item[4]
+                  })
+                  result["dns_ok"] = bool(result["dns_addresses"])
+              except Exception as exc:
+                  result["error_class"] = type(exc).__name__
+                  result["error_message"] = str(exc)[:1000]
+
+              try:
+                  context = ssl.create_default_context()
+                  with socket.create_connection((host, 443), timeout=8) as raw:
+                      with context.wrap_socket(raw, server_hostname=host) as tls:
+                          result["tls_ok"] = True
+                          result["tls_version"] = tls.version()
+              except Exception as exc:
+                  if not result["error_class"]:
+                      result["error_class"] = type(exc).__name__
+                      result["error_message"] = str(exc)[:1000]
+
+              before = time.time()
+              try:
+                  request = Request(
+                      url,
+                      headers={
+                          "User-Agent": USER_AGENT,
+                          "Accept": "application/json, text/plain, */*",
+                      },
+                      method="GET",
+                  )
+                  with urlopen(request, timeout=12) as response:
+                      body = response.read(4096)
+                      result["http_status"] = response.status
+                      result["response_bytes"] = len(body)
+                      result["response_preview"] = body.decode(
+                          "utf-8", errors="replace"
+                      )[:1000]
+              except HTTPError as exc:
+                  body = exc.read(4096)
+                  result["http_status"] = exc.code
+                  result["response_bytes"] = len(body)
+                  result["response_preview"] = body.decode(
+                      "utf-8", errors="replace"
+                  )[:1000]
+                  result["error_class"] = type(exc).__name__
+                  result["error_message"] = str(exc)[:1000]
+              except (URLError, TimeoutError, ssl.SSLError, OSError) as exc:
+                  reason = getattr(exc, "reason", exc)
+                  result["error_class"] = type(reason).__name__
+                  result["error_message"] = str(reason)[:1000]
+              except Exception as exc:
+                  result["error_class"] = type(exc).__name__
+                  result["error_message"] = str(exc)[:1000]
+              finally:
+                  after = time.time()
+                  result["elapsed_ms"] = round((after - before) * 1000, 2)
+                  result["request_started_at_utc"] = datetime.fromtimestamp(
+                      before, timezone.utc
+                  ).isoformat()
+                  result["request_finished_at_utc"] = datetime.fromtimestamp(
+                      after, timezone.utc
+                  ).isoformat()
+
+              result["reachable"] = (
+                  result["http_status"] == 200 and result["response_bytes"] > 0
+              )
+              if expect_server_time and result["reachable"]:
+                  try:
+                      payload = json.loads(result["response_preview"])
+                      server_time = payload.get("serverTime")
+                      if isinstance(server_time, (int, float)) and not isinstance(
+                          server_time, bool
+                      ):
+                          result["server_time_ms"] = int(server_time)
+                          midpoint_ms = int(((before + after) / 2) * 1000)
+                          result["clock_skew_ms"] = midpoint_ms - int(server_time)
+                          result["reachable"] = True
+                      else:
+                          result["reachable"] = False
+                          result["error_class"] = "InvalidResponse"
+                          result["error_message"] = (
+                              "HTTP 200 did not contain a numeric serverTime field"
+                          )
+                  except Exception as exc:
+                      result["reachable"] = False
+                      result["error_class"] = type(exc).__name__
+                      result["error_message"] = (
+                          "Cannot parse serverTime JSON: " + str(exc)
+                      )[:1000]
+              return result
+
+          fapi = probe("binance_usdm_time", FAPI_URL, expect_server_time=True)
+          archive = probe("binance_public_data_checksum", ARCHIVE_URL)
+
+          report = {
+              "schema_version": 1,
+              "workflow": "diagnose-usdm-connectivity",
+              "checked_at_utc": utc_now(),
+              "workflow_run_id": os.getenv("GITHUB_RUN_ID"),
+              "workflow_run_attempt": os.getenv("GITHUB_RUN_ATTEMPT"),
+              "repository": os.getenv("GITHUB_REPOSITORY"),
+              "commit_sha": os.getenv("GITHUB_SHA"),
+              "ref": os.getenv("GITHUB_REF"),
+              "runner": {
+                  "os": os.getenv("RUNNER_OS"),
+                  "arch": os.getenv("RUNNER_ARCH"),
+                  "environment": os.getenv("GITHUB_RUNNER_ENVIRONMENT"),
+                  "image_os": os.getenv("ImageOS"),
+                  "image_version": os.getenv("ImageVersion"),
+                  "name": os.getenv("RUNNER_NAME"),
+                  "group": os.getenv("RUNNER_GROUP"),
+                  "region_note": (
+                      "GitHub runner environment variables do not guarantee an exact "
+                      "network egress region; this result describes this run's observed route."
+                  ),
+              },
+              "fapi_reachable": fapi["reachable"],
+              "archive_reachable": archive["reachable"],
+              "archive_host_tls_ok": archive["tls_ok"],
+              "probes": {
+                  "fapi": fapi,
+                  "public_data_archive_sample": archive,
+              },
+              "policy_note": (
+                  "One GET per target only. No retries, credentials, proxy, VPN, "
+                  "account endpoints, market data download, or trading operation."
+              ),
+          }
+
+          os.makedirs("diagnostics", exist_ok=True)
+          with open(
+              "diagnostics/usdm-connectivity.json", "w", encoding="utf-8"
+          ) as handle:
+              json.dump(report, handle, indent=2, sort_keys=True)
+              handle.write("\n")
+
+          summary_path = os.getenv("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as summary:
+                  summary.write("# USD-M connectivity diagnostic\n\n")
+                  summary.write(
+                      f"- Checked UTC: {report['checked_at_utc']}\n"
+                  )
+                  summary.write(
+                      f"- Runner image: {report['runner']['image_os']} "
+                      f"{report['runner']['image_version']}\n"
+                  )
+                  summary.write(
+                      f"- fapi.binance.com: "
+                      f"{'reachable' if report['fapi_reachable'] else 'not reachable / response invalid'}\n"
+                  )
+                  summary.write(
+                      f"- data.binance.vision sample: "
+                      f"{'reachable' if report['archive_reachable'] else 'not reachable / sample unavailable'}\n"
+                  )
+                  summary.write(
+                      "- Result is diagnostic only; an HTTP block is not retried or bypassed. "
+                      "See the JSON artifact for DNS, TLS, HTTP status, timing and errors.\n"
+                  )
+
+          print(json.dumps({
+              "fapi_reachable": report["fapi_reachable"],
+              "fapi_http_status": fapi["http_status"],
+              "fapi_error": fapi["error_message"],
+              "archive_reachable": report["archive_reachable"],
+              "archive_http_status": archive["http_status"],
+              "archive_error": archive["error_message"],
+              "artifact": "diagnostics/usdm-connectivity.json",
+          }, indent=2))
+          PY
+
+      - name: Upload connectivity report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: usdm-connectivity-diagnostic-${{ github.run_id }}
+          path: diagnostics/usdm-connectivity.json
+          if-no-files-found: warn
+          retention-days: 30
