@@ -195,8 +195,9 @@ def validate_runtime_freshness(
     *,
     now_utc: datetime | None = None,
     max_age_minutes: float = MAX_1H_DATA_AGE_MINUTES,
+    allow_stale_snapshot: bool = False,
 ) -> dict[str, Any]:
-    """Reject snapshots whose manifest or latest closed 1h candle is stale at analysis time."""
+    """Validate runtime freshness; optionally record, but do not reject, a stale backtest snapshot."""
     if not math.isfinite(max_age_minutes) or max_age_minutes <= 0:
         raise ValueError("max_age_minutes must be a positive finite number")
 
@@ -218,10 +219,10 @@ def validate_runtime_freshness(
         raise DataGateError("Manifest binance_server_time_utc is in the future relative to the analysis clock")
 
     manifest_age_minutes = (checked_at - generated_at).total_seconds() / 60.0
+    stale_reasons: list[str] = []
     if manifest_age_minutes > max_age_minutes:
-        raise DataGateError(
-            f"Manifest is stale at analysis time: age={manifest_age_minutes:.2f} min, "
-            f"limit={max_age_minutes:.2f} min"
+        stale_reasons.append(
+            f"manifest_age_minutes={manifest_age_minutes:.2f} exceeds {max_age_minutes:.2f}"
         )
 
     candle_ages: dict[str, float] = {}
@@ -236,9 +237,8 @@ def validate_runtime_freshness(
             raise DataGateError(f"{symbol} 1h latest candle close is in the future")
         age_minutes = max(0.0, age_seconds / 60.0)
         if age_minutes > max_age_minutes:
-            raise DataGateError(
-                f"{symbol} 1h data is stale at analysis time: age={age_minutes:.2f} min, "
-                f"limit={max_age_minutes:.2f} min"
+            stale_reasons.append(
+                f"{symbol}_1h_age_minutes={age_minutes:.2f} exceeds {max_age_minutes:.2f}"
             )
         candle_ages[symbol] = age_minutes
         candle_closes[symbol] = last_close
@@ -246,9 +246,17 @@ def validate_runtime_freshness(
     if len(set(candle_closes.values())) != 1:
         raise DataGateError("1h latest closed candles are not aligned across the four assets")
 
+    if stale_reasons and not allow_stale_snapshot:
+        raise DataGateError(
+            "Snapshot is stale at analysis time: " + "; ".join(stale_reasons)
+        )
+
     last_close = next(iter(candle_closes.values()))
     return {
-        "status": "CURRENT",
+        "status": "STALE_ALLOWED" if stale_reasons else "CURRENT",
+        "stale_snapshot_override_requested": allow_stale_snapshot,
+        "stale_snapshot_override_used": bool(stale_reasons and allow_stale_snapshot),
+        "stale_reasons": stale_reasons,
         "checked_at_utc": checked_at.isoformat(),
         "manifest_generated_at_utc": generated_at.isoformat(),
         "binance_server_time_utc": binance_time.isoformat(),
