@@ -20,7 +20,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import quant_backtest as qb  # noqa: E402
 import quant_engine as qe  # noqa: E402
 
-VALIDATION_VERSION = "0.1.0"
+VALIDATION_VERSION = "0.1.1"
 TRAIN_START = "2023-01-01T00:00:00+00:00"
 TRAIN_END = "2024-12-31T23:59:59.999+00:00"
 LATER_START = "2025-01-01T00:00:00+00:00"
@@ -35,6 +35,7 @@ def run_validation(
     fee_bps_per_side: float = 10.0,
     half_spread_bps: float = 2.0,
     slippage_bps_per_side: float = 3.0,
+    allow_stale_snapshot: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Run a development slice, later historical slice, and higher-cost stress."""
     scenarios = [
@@ -68,6 +69,7 @@ def run_validation(
     ]
 
     windows: dict[str, Any] = {}
+    freshness_by_scenario: dict[str, dict[str, Any]] = {}
     ledger: list[dict[str, Any]] = []
 
     for scenario in scenarios:
@@ -81,7 +83,10 @@ def run_validation(
             slippage_bps_per_side=scenario["slippage_bps_per_side"],
             start_time_utc=scenario["start_time_utc"],
             end_time_utc=scenario["end_time_utc"],
+            allow_stale_snapshot=allow_stale_snapshot,
         )
+        freshness = report.get("data_freshness", {})
+        freshness_by_scenario[scenario["name"]] = freshness
         windows[scenario["name"]] = {
             "window": {
                 "start_time_utc": scenario["start_time_utc"],
@@ -95,6 +100,7 @@ def run_validation(
                 "trade_weighted_strategy_totals_not_portfolio"
             ],
             "data_validation": report["data_validation"],
+            "data_freshness": freshness,
         }
         for trade in trades:
             ledger.append({
@@ -112,6 +118,14 @@ def run_validation(
         "market": "Binance Spot",
         "universe": list(qe.ASSETS),
         "research_status": "RETROSPECTIVE_DIAGNOSTIC_NOT_CLEAN_OOS",
+        "stale_snapshot_override": {
+            "requested": allow_stale_snapshot,
+            "used": any(
+                bool(item.get("stale_snapshot_override_used", False))
+                for item in freshness_by_scenario.values()
+            ),
+            "by_scenario": freshness_by_scenario,
+        },
         "clean_out_of_sample": False,
         "why_not_clean_oos": (
             "The complete-sample v0.1 backtest was inspected before this chronological "
@@ -163,6 +177,14 @@ def main() -> int:
     parser.add_argument("--fee-bps-per-side", type=float, default=10.0)
     parser.add_argument("--half-spread-bps", type=float, default=2.0)
     parser.add_argument("--slippage-bps-per-side", type=float, default=3.0)
+    parser.add_argument(
+        "--allow-stale-snapshot",
+        action="store_true",
+        help=(
+            "Allow an old historical snapshot for retrospective diagnostics; "
+            "all integrity, quality, alignment, timezone, and future-data checks remain enforced."
+        ),
+    )
     args = parser.parse_args()
 
     try:
@@ -174,6 +196,7 @@ def main() -> int:
             fee_bps_per_side=args.fee_bps_per_side,
             half_spread_bps=args.half_spread_bps,
             slippage_bps_per_side=args.slippage_bps_per_side,
+            allow_stale_snapshot=args.allow_stale_snapshot,
         )
     except (qe.DataGateError, OSError, ValueError) as exc:
         print(f"VALIDATION BLOCKED: {exc}", file=sys.stderr)
