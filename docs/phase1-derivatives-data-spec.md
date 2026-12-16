@@ -1,10 +1,10 @@
 # Especificación propuesta — Fase 1: datos de derivados USDⓈ-M
 
-**Estado:** propuesta para revisión; documentación únicamente.  
+**Estado:** especificación aprobada por el operador con alcance de implementación limitado al diagnóstico manual de conectividad.  
 **Verificación documental:** 2026-12-16.  
-**Alcance:** adquisición, archivo y control de calidad de datos públicos de Binance USDⓈ-M Futures. No define señales, estrategias, costes de ejecución, parámetros de riesgo, tamaños de posición ni apalancamiento.
+**Alcance:** adquisición, archivo y control de calidad de datos públicos oficiales de Binance USDⓈ-M Futures. No define señales, estrategias, costes de ejecución, parámetros de riesgo, tamaños de posición ni apalancamiento.
 
-> **Bloqueo de implementación:** este documento no autoriza la creación del colector, workflows de datos de futuros, scanner ni backtester de derivados. La conectividad desde el runner, la cobertura histórica real y las decisiones abiertas deben aprobarse antes de escribir código de Fase 1.
+> **Límite vigente:** el único código de Fase 1 autorizado en esta etapa es el workflow manual .github/workflows/diagnose-usdm-connectivity.yml (solo workflow_dispatch, sin secretos y sin cron). No está autorizada la captura continua, la ingesta de datasets, el scanner, el backtester, un runner propio, la configuración de almacenamiento ni ningún otro workflow de Fase 1.
 
 ## 1. Objetivo y principios
 
@@ -23,38 +23,55 @@ Principios obligatorios:
 
 ### 2.1 Qué está documentado y qué falta comprobar
 
-Binance documenta GET https://fapi.binance.com/fapi/v1/time como prueba de conectividad REST y consulta de la hora del servidor, con peso IP 1. Esto confirma que el endpoint existe y que es el diagnóstico oficial adecuado; **no confirma que un runner GitHub-hosted con egress en EE. UU. pueda alcanzarlo**. La documentación REST no garantiza accesibilidad desde una región/red concreta.
+Binance documenta GET https://fapi.binance.com/fapi/v1/time como prueba de conectividad REST y consulta de hora del servidor, con peso IP 1. Sin embargo, el bloqueo por región/egress desde runners GitHub-hosted ubicados en EE. UU. debe tratarse como **escenario probable**, no como una excepción remota. Binance ha explicado públicamente que impide a residentes de EE. UU. acceder a Binance.com y que utiliza IP como una de sus señales de control. Esa declaración describe el acceso a la plataforma global y **no prueba por sí sola** que todo endpoint público y anónimo de market data deba devolver 403/451; por eso la respuesta REST concreta se verificará desde el runner. Fuente: https://www.binance.com/en/blog/leadership/1942426221780409327
 
-No se debe implementar la recolección periódica sobre fapi.binance.com hasta ejecutar la prueba desde el mismo tipo de runner que se pretende utilizar y guardar el resultado. La prueba descrita a continuación es un requisito previo de implementación, no una ejecución ya realizada por esta especificación.
+La documentación de API confirma el host oficial fapi.binance.com, pero no garantiza accesibilidad desde una región/red concreta. No se debe diseñar un colector continuo sobre ese host para GitHub-hosted antes de obtener evidencia del diagnóstico manual.
 
-### 2.2 Primer entregable de implementación: workflow manual de diagnóstico
+### 2.2 Workflow manual de diagnóstico autorizado
 
-Después de aprobar esta especificación, el primer cambio de código de Fase 1 será un workflow aislado, exclusivamente workflow_dispatch, con ubuntu-latest. No tendrá cron, no descargará histórico, no publicará datasets y no necesitará secretos.
+El workflow .github/workflows/diagnose-usdm-connectivity.yml ya está incluido en este PR. Su alcance queda cerrado a:
 
-En una ejecución debe:
+- Único disparador: workflow_dispatch. No incluye cron, workflow_run, push ni pull_request.
+- Runner GitHub-hosted ubuntu-latest; timeout máximo del job: 5 minutos.
+- Permiso mínimo contents: read; no usa secretos, API keys de Binance, tokens de storage ni credenciales de cuenta.
+- Una sola petición HTTPS GET a https://fapi.binance.com/fapi/v1/time y una sola petición GET a un archivo pequeño .CHECKSUM de Binance Public Data. Sin reintentos, backfill ni descarga de velas.
+- Captura DNS, resultado TLS, status HTTP, duración, bytes/respuesta acotada, error, tiempos locales y desfase del reloj respecto de serverTime.
+- Registra SHA, run ID, imagen/variables disponibles del runner y un aviso de que GitHub no garantiza exponer la región exacta de egress.
+- Publica resumen en el log y diagnostics/usdm-connectivity.json como artefacto con retención de 30 días. Un endpoint bloqueado queda representado en el informe; no se intenta sortear la restricción.
 
-1. Registrar run_id, SHA del commit, fecha UTC, runner.os, ImageOS/imagen disponible y región/etiqueta del runner que GitHub exponga.
-2. Resolver DNS de fapi.binance.com y guardar las direcciones devueltas. No fijar IPs en el código.
-3. Realizar una sola petición HTTPS GET a https://fapi.binance.com/fapi/v1/time, con timeout corto y sin reintentos agresivos.
-4. Guardar DNS, conexión TLS, duración, status HTTP, headers relevantes, respuesta JSON (si existe), hora UTC local antes/después y error exacto. No imprimir secretos.
-5. Hacer una comprobación equivalente y pequeña de disponibilidad de https://data.binance.vision/, separando el resultado del REST. La disponibilidad del archivo público no prueba que el API REST esté disponible.
-6. Escribir un artefacto JSON y un resumen en el log. La prueba solo termina con éxito si la respuesta es HTTP 200 y contiene serverTime numérico.
-7. No intentar usar proxies, VPN, IPs de terceros o rutas para eludir restricciones regionales. Un bloqueo por política o jurisdicción es un resultado que debe respetarse.
+Campos principales: checked_at_utc, runner_image, dns_addresses, tls_ok, http_status, elapsed_ms, server_time_ms, clock_skew_ms, error_class, error_message, fapi_reachable y archive_reachable. Los estados DNS, TLS, timeout, HTTP 403/451/5xx y JSON inválido quedan diferenciados.
 
-Campos mínimos: checked_at_utc, runner_image, dns_result, tls_ok, http_status, elapsed_ms, response_server_time_ms, clock_skew_ms, error_class, error_message, fapi_reachable y archive_reachable. Debe diferenciar DNS, TLS, timeout, HTTP 403/451/5xx y JSON inválido.
+**Cómo interpretar el resultado:** la ejecución del workflow puede terminar correctamente aunque la conexión a Binance esté bloqueada; el estado de conectividad está en el JSON y en el resumen. Un resultado positivo solo acredita esa imagen/egress en ese momento, no una garantía permanente. Se podrán repetir ejecuciones manuales para comprobar estabilidad; no se programan automáticamente.
 
-**Criterio:** una ejecución exitosa solo acredita conectividad desde esa imagen/egress en ese momento, no una garantía permanente. Repetir manualmente en fechas distintas antes de habilitar un colector programado.
+### 2.3 Plan B previo: si REST no es accesible desde GitHub-hosted
 
-### 2.3 Alternativas si REST no es accesible
+Se asume como probable que el egress de GitHub-hosted en EE. UU. pueda encontrar restricciones al acceder a la API global de Binance. El plan B se define antes de intentar cualquier colector:
 
-| Alternativa | Qué puede aportar | Ventajas | Límites y riesgos |
+| Fuente/entorno | Uso permitido en el plan B | Ventajas | Límites y condición |
 |---|---|---|---|
-| **Binance Public Data** — data.binance.vision | Archivos diarios/mensuales de klines USD-M, mark price, index price y premium-index; además trades/aggTrades según el inventario. | Fuente primaria de Binance; descarga por lotes; checksums; útil para backfill histórico. | No es un API vivo; los archivos diarios aparecen al día siguiente y los mensuales al inicio del mes. La documentación pública consultada no documenta archivos históricos para OI, basis, ratios, funding ni liquidaciones. No sustituye métricas que no estén archivadas. Comprobar el inventario real por símbolo antes de declarar cobertura. |
-| **Proveedor externo** | Podría ofrecer histórico/stream de funding, OI, basis, ratios, libro y liquidaciones. | Puede resolver métricas o disponibilidad cuando Binance REST no sea accesible. | Verificar procedencia Binance USD-M (no spot/COIN-M), definición, timestamps, latencia, backfill, revisiones, símbolos deslistados, licencia, coste y límites. No se selecciona proveedor ahora. Un token de proveedor requeriría aprobación independiente. |
-| **Runner propio** | Ejecutaría el cliente desde infraestructura controlada en una región donde el acceso sea legal y esté permitido. | Egress más controlable; adecuado para un proceso WebSocket persistente; permite almacenamiento continuo. | Coste, mantenimiento, disponibilidad, seguridad y alertas propios. No es una vía para evadir una prohibición geográfica: solo se considera si entidad y ubicación están autorizadas por las condiciones aplicables y la legislación. |
-| **Arquitectura híbrida** | GitHub Actions procesa archivos batch y valida snapshots; un servicio autorizado recoge métricas/streams que exigen continuidad. | Separa batch de streaming y reduce la dependencia del runner. | Más componentes, reconciliación y almacenamiento; debe decidirse dónde reside el proceso continuo y cómo se audita. |
+| **Binance Public Data** — data.binance.vision | Backfill de klines USD-M 1h/4h/1d y, si el inventario confirma los objetos, mark price, index price y premium-index klines. | Fuente oficial de Binance, batch descargable, con checksum. | No es un feed en vivo. No se presupone que incluya OI, basis, funding, global long/short, taker ratio ni snapshots de libro. Por sí sola no repone métricas de ventana corta ni garantiza snapshots diarios de exchangeInfo/24h ticker. |
+| **Runner propio, en región permitida** | Solo se evalúa después del diagnóstico; permitiría probar los mismos endpoints oficiales REST desde la ubicación autorizada por el operador. | Puede resolver la limitación de egress y sostener captura periódica si las condiciones del servicio lo permiten. | No se crea ni configura ahora. Solo se evalúa con aislamiento/ephemeral runner o repositorio privado y mitigaciones de seguridad de la sección 2.4. No se usa para evadir restricciones geográficas, contractuales o legales. |
 
-La decisión técnica queda condicionada al diagnóstico. Si fapi no es accesible desde GitHub-hosted, no se debe seguir diseñando el colector como si esas llamadas fueran viables. Para velas históricas se podrá evaluar el archivo oficial; para métricas de ventana corta deberá aprobarse otra fuente o infraestructura autorizada. No se tratará data.binance.vision como reemplazo de OI/funding/basis sin evidencia de que esos ficheros existen.
+**Plan B operativo:** si fapi no responde correctamente desde Actions, se podrá continuar únicamente con investigación batch parcial basada en los archivos históricos oficiales que se confirmen existentes. Si REST no está disponible desde una ubicación permitida, las series OI histórico, basis, funding, ratios long/short y taker con retención limitada no podrán mantenerse con continuidad; el proyecto deberá detener ese tramo y esperar la evaluación autorizada del runner propio. No se sustituirá Binance por proveedor externo ni se afirmará que el archivo público contiene métricas que no enumera.
+
+El inventario real de data.binance.vision deberá probarse por símbolo/intervalo/tipo de dato y con checksum. Si un objeto no existe o falla la verificación, su cobertura será UNAVAILABLE o DEGRADED, nunca reconstruida con datos sintéticos.
+
+### 2.4 Riesgos y mitigaciones de un runner propio en un repositorio público
+
+El repositorio actual es **público**. GitHub advierte que los runners self-hosted no tienen garantía de ejecutarse en máquinas efímeras y limpias y que un pull request de un fork puede ejecutar código no confiable en el runner; por ello recomienda casi nunca usar self-hosted runners con repositorios públicos. Fuentes: https://docs.github.com/en/actions/reference/security/secure-use y https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners
+
+Mitigaciones mínimas si el operador aprueba evaluar esa infraestructura después del diagnóstico:
+
+1. **No conectar un runner persistente al repositorio público.** Preferir un repositorio privado separado para la infraestructura de captura; alternativamente, usar una VM/runner ephemeral de un solo job y destruir VM, discos temporales y registro del runner al terminar.
+2. Usar runner ephemeral/JIT con un solo job y limpieza verificable; nunca ejecutar workflows de pull_request/forks en un runner que tenga acceso a datos, almacenamiento o red privada.
+3. Separar usuario/VM, filesystem, red y credenciales del equipo personal. Sin home compartido, SSH agent, sockets Docker privilegiados, credenciales cloud del host ni acceso al metadata service.
+4. Restringir egress a hosts oficiales estrictamente necesarios y acceso entrante de administración; no montar carpetas o volúmenes de otras aplicaciones.
+5. Aplicar permisos mínimos a GITHUB_TOKEN, no exponer secretos a workflows de PR y usar environments con aprobación para cualquier futuro secreto de almacenamiento. El runner de diagnóstico actual no contiene ni necesita secretos.
+6. Fijar las actions a SHA revisado, mantener sistema y runner actualizados, registrar audit logs externamente y rotar/revocar credenciales ante cualquier incidente.
+7. Restringir quién puede lanzar manualmente el workflow de captura y quién puede modificar su rama privada; revisar código antes de cualquier ejecución con secretos.
+
+**Decisión actual:** no se crea runner propio ni repositorio privado espejo ahora. Solo queda autorizada la ejecución del workflow manual en GitHub-hosted. La evaluación de runner propio requiere diagnóstico completo, ubicación permitida y aprobación posterior.
+
 
 ## 3. Cobertura de datos y límites de historial
 
