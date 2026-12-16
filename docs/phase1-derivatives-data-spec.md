@@ -113,24 +113,32 @@ La documentación pública consultada **no enumera** un archivo histórico ofici
 
 ### 4.1 Construcción del universo vigente
 
-Obtener el inventario desde GET /fapi/v1/exchangeInfo; filtrar como candidatos los registros que cumplan:
+Obtener el inventario vigente desde GET /fapi/v1/exchangeInfo y mantener **todo el universo de contratos perpetuos USDT activos** como universo base de observación:
 
 - contractType == PERPETUAL
 - quoteAsset == USDT y marginAsset == USDT
 - status == TRADING
 - preservar symbol, pair, baseAsset, quoteAsset, marginAsset, onboardDate, deliveryDate, pricePrecision, quantityPrecision y todos los filtros del contrato.
 
-No usar el símbolo por sí solo como clave histórica: registrar identidad del contrato, par, fechas y cambios de metadatos. Archivar diariamente el exchangeInfo completo con su SHA-256. El endpoint devuelve reglas actuales, no un histórico de estados pasados.
+No usar el símbolo por sí solo como clave histórica: registrar identidad del contrato, par, fechas y cambios de metadatos. Archivar diariamente el exchangeInfo completo con SHA-256. El endpoint devuelve reglas actuales, no un histórico de estados pasados.
+
+Para el universo completo se recogerán datos base relativamente baratos: metadatos de contrato, ticker 24h (quoteVolume, priceChangePercent y número de operaciones) y klines 1h/4h/1d. La cobertura profunda se limitará a una shortlist dinámica de **25–50 contratos**, ordenada inicialmente por quote volume de 24h en USDT. Este ranking prioriza la captura; no es filtro de elegibilidad de trading ni regla de estrategia.
 
 Preservar tickSize, stepSize, minQty, límites de precio/cantidad y notional cuando estén presentes. Estos campos describen restricciones del instrumento; guardarlos no modifica el dimensionamiento de riesgo ni autoriza órdenes.
 
 ### 4.2 Métricas de liquidez observadas
 
-Para todos los contratos vigentes, obtener:
+Para todo el universo vigente obtener los datos ligeros de mercado:
+- Volumen y quote volume de 24h, cambio porcentual y número de operaciones mediante GET /fapi/v1/ticker/24hr.
+- Klines de contrato 1h/4h/1d.
 
-- Volumen y quote volume de 24h mediante GET /fapi/v1/ticker/24hr.
+Para la shortlist profunda de 25–50 símbolos, y no para todos por defecto, obtener:
 - Mejor bid/ask y cantidades mediante GET /fapi/v1/ticker/bookTicker.
-- Snapshot de profundidad mediante GET /fapi/v1/depth, al menos para la shortlist.
+- Snapshot de profundidad mediante GET /fapi/v1/depth.
+- Open interest y estadísticas históricas de OI, funding, basis, global long/short y taker ratio.
+- Mark/index/premium y rating ADL cuando se definan frecuencia y pesos de endpoint.
+
+Los filtros de quote volume, spread, profundidad y edad se decidirán solo después de medir distribuciones; no se fija umbral de inclusión en esta especificación.
 
 Calcular y guardar, sin descartar el dato bruto:
 
@@ -143,13 +151,13 @@ El libro público no representa necesariamente toda la liquidez ejecutable: Bina
 
 ### 4.3 Edad, riesgo y etiquetado
 
-Derivar contract_age_days desde onboardDate y la hora de referencia del snapshot. Guardar la edad como variable incluso si el contrato no supera un umbral provisional. La etiqueta propuesta para contratos nuevos es NEW_CONTRACT; un cutoff (por ejemplo 90 días) queda pendiente de aprobación y no se fija aquí.
+Derivar contract_age_days desde onboardDate y la hora de referencia del snapshot. Guardar la edad como variable. La antigüedad y las etiquetas de riesgo se medirán para todo el universo; los mínimos de edad se decidirán después de observar distribuciones, sin fijar ahora un umbral, incluidos 90 días.
 
 Etiquetas recomendadas, sin alterar selección de estrategias:
 
 - NEW_CONTRACT: contrato con historial corto desde onboardDate.
 - ADL_HIGH, ADL_MEDIUM, ADL_LOW: rating de symbolAdlRisk.
-- LOW_24H_QUOTE_VOLUME, WIDE_SPREAD, SHALLOW_BOOK: liquidez baja según umbrales decididos después de medir distribuciones.
+- LOW_24H_QUOTE_VOLUME, WIDE_SPREAD, SHALLOW_BOOK: etiquetas calculadas con distribuciones observadas; los umbrales quedan pendientes.
 - FUNDING_CAP_CHANGED, FUNDING_INTERVAL_CHANGED: cambio comunicado por fundingInfo.
 - DELIST_ANNOUNCED, SUSPENDED, SETTLING, NOT_TRADING: estado/evento del contrato.
 - OI_GAP, METRIC_STALE, DATA_DEGRADED: problemas de observación, no condiciones de mercado.
@@ -177,21 +185,22 @@ Para cada timestamp de backtest, la elegibilidad debe basarse en el estado efect
         universe/
           exchange_info/
           universe_events.csv
-          liquidity_snapshots/
-          adl_risk/
-        klines/<SYMBOL>/{1h,4h,1d}.csv
-        mark_price_klines/<SYMBOL>/<INTERVAL>.csv
-        index_price_klines/<SYMBOL>/<INTERVAL>.csv
-        premium_index_klines/<SYMBOL>/<INTERVAL>.csv
-        funding_rate/<SYMBOL>.csv
-        funding_info/
-        open_interest_hist/<SYMBOL>.csv
-        open_interest_snapshots/<SYMBOL>.csv
-        basis/<SYMBOL>.csv
-        global_long_short/<SYMBOL>.csv
-        taker_long_short/<SYMBOL>.csv
-        book_ticker/<SYMBOL>.csv
-        depth_snapshots/<SYMBOL>/
+          ticker_24hr/
+          klines/<SYMBOL>/{1h,4h,1d}.csv
+        deep_metrics/
+          selected_symbols.json
+          mark_price_klines/<SYMBOL>/<INTERVAL>.csv
+          index_price_klines/<SYMBOL>/<INTERVAL>.csv
+          premium_index_klines/<SYMBOL>/<INTERVAL>.csv
+          funding_rate/<SYMBOL>.csv
+          funding_info/
+          open_interest_hist/<SYMBOL>.csv
+          open_interest_snapshots/<SYMBOL>.csv
+          basis/<SYMBOL>.csv
+          global_long_short/<SYMBOL>.csv
+          taker_long_short/<SYMBOL>.csv
+          book_ticker/<SYMBOL>.csv
+          depth_snapshots/<SYMBOL>/
       futures_manifest.json
       futures_data_status.md
 
@@ -199,7 +208,7 @@ La estructura es lógica; no obliga a guardar todos los ficheros en Git. Los nom
 
 ### 5.2 Campos normalizados mínimos
 
-Toda observación debe incluir symbol, pair cuando proceda, contract_type, event_time_ms, event_time_utc, retrieved_at_utc, source_endpoint, source (BINANCE_REST, BINANCE_PUBLIC_DATA o proveedor aprobado), schema_version y campos de calidad.
+Toda observación debe incluir symbol, pair cuando proceda, contract_type, event_time_ms, event_time_utc, retrieved_at_utc, source_endpoint, source (solo BINANCE_REST o BINANCE_PUBLIC_DATA), schema_version y campos de calidad.
 
 - **Klines de contrato:** open/close time, OHLC, volume original, quote asset volume, number of trades, taker-buy base volume y taker-buy quote volume. Preservar orden y semántica de campos Binance.
 - **Mark/index/premium klines:** OHLC y timestamps de la serie correspondiente; no insertar volumen de contrato si el endpoint no lo devuelve.
@@ -210,6 +219,8 @@ Toda observación debe incluir symbol, pair cuando proceda, contract_type, event
 - **Taker:** buySellRatio, buyVol, sellVol, timestamp y period.
 - **Libro:** lastUpdateId/timestamps, mid, best bid/ask, niveles bid/ask y límite de profundidad solicitado; separar snapshots de diffs WebSocket si se añade esa capacidad.
 - **Universo/riesgo:** raw exchangeInfo, ticker 24h, bookTicker, métricas derivadas de depth, fechas onboard/delivery, filtros, estado y ADL rating con hora de observación.
+
+Los ratios top-trader quedan excluidos explícitamente: no se usarán endpoints que requieran API key. No se incorporan velas 1m ni aggTrades. Las liquidaciones tampoco son requisito de Fase 1.
 
 Los números monetarios/cantidades se conservarán sin truncamiento (string decimal de origen o conversión decimal exacta); no usar float binario como almacenamiento canónico. Los datos crudos y CSV/Parquet normalizado deben poder vincularse al mismo lote de ingestión.
 
