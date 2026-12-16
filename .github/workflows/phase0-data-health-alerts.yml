@@ -3,6 +3,7 @@ name: Phase 0 Data Health Alerts
 on:
   schedule:
     - cron: "*/15 * * * *"
+  workflow_dispatch:
   workflow_run:
     workflows:
       - "Update Binance Spot Market Data"
