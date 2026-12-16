@@ -430,6 +430,7 @@ def run_backtest(
     slippage_bps_per_side: float = 3.0,
     start_time_utc: str | None = None,
     end_time_utc: str | None = None,
+    now_utc: datetime | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Run independent 4-asset x 4-strategy simulations inside a signal window."""
     if initial_equity_usdt <= 0:
@@ -486,6 +487,14 @@ def run_backtest(
             )
             loaded[symbol][interval] = bars
             timelines[symbol][interval] = _indicator_timeline(bars)
+
+    # Backtest runs are also gated against the real analysis clock. Historical
+    # signal windows remain valid, but the source snapshot itself must be fresh.
+    data_freshness = qe.validate_runtime_freshness(
+        manifest,
+        {symbol: loaded[symbol]["1h"] for symbol in qe.ASSETS},
+        now_utc=now_utc,
+    )
 
     # Require full cross-asset timestamp alignment, not just matching latest bars.
     for interval in qe.TIMEFRAMES:
@@ -601,10 +610,11 @@ def run_backtest(
         "1d": loaded[qe.ASSETS[0]]["1d"][end_daily_index].close_time_utc,
     }
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "backtest_version": BACKTEST_VERSION,
         "engine_version_tested": qe.ENGINE_VERSION,
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_at_utc": data_freshness["checked_at_utc"],
+        "data_freshness": data_freshness,
         "market": "Binance Spot",
         "universe": list(qe.ASSETS),
         "period": {
