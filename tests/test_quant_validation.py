@@ -5,13 +5,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import quant_validation as qv  # noqa: E402
+import quant_engine as qe  # noqa: E402
 
 
 class ValidationStaleSnapshotOverrideTests(unittest.TestCase):
@@ -36,23 +37,18 @@ class ValidationStaleSnapshotOverrideTests(unittest.TestCase):
         return report, []
 
     def test_run_validation_blocks_stale_snapshot_by_default(self):
-        with patch.object(
-            qv.qb, "run_backtest", side_effect=lambda **kwargs: self._fake_backtest_result(
-                kwargs["allow_stale_snapshot"]
-            )
-        ) as run:
-            report, _ = qv.run_validation(Path("history"), Path("manifest.json"))
+        def reject_stale_without_override(**kwargs):
+            self.assertFalse(kwargs["allow_stale_snapshot"])
+            raise qe.DataGateError("Snapshot is stale at analysis time")
 
-        self.assertEqual(run.call_count, 3)
-        self.assertTrue(
-            all(not item.kwargs["allow_stale_snapshot"] for item in run.call_args_list)
-        )
-        self.assertFalse(report["stale_snapshot_override"]["requested"])
-        self.assertFalse(report["stale_snapshot_override"]["used"])
-        self.assertEqual(
-            {item["status"] for item in report["stale_snapshot_override"]["by_scenario"].values()},
-            {"CURRENT"},
-        )
+        with patch.object(
+            qv.qb, "run_backtest", side_effect=reject_stale_without_override
+        ) as run:
+            with self.assertRaisesRegex(qe.DataGateError, "Snapshot is stale"):
+                qv.run_validation(Path("history"), Path("manifest.json"))
+
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse(run.call_args.kwargs["allow_stale_snapshot"])
 
     def test_run_validation_records_explicit_stale_override(self):
         with patch.object(
