@@ -179,7 +179,7 @@ jobs:
               else {
                 const age = nowMs - generated;
                 if (age < -CLOCK_SKEW_MS) dataProblems.push("generated_at_utc está en el futuro");
-                if (age > MAX_DATA_AGE_MS) dataProblems.push(`manifiesto con ${(age / 60000).toFixed(1)} min de antigüedad (máximo 75)`);
+                if (age > MAX_DATA_AGE_MS) dataProblems.push(`manifiesto con ${(age / 60000).toFixed(1)} min de antigüedad (máximo 120)`);
               }
               if (!Number.isFinite(binanceTime)) dataProblems.push("binance_server_time_utc ausente o inválido");
               else if (binanceTime - nowMs > CLOCK_SKEW_MS) dataProblems.push("hora Binance está más de 120 s en el futuro");
@@ -203,7 +203,7 @@ jobs:
                 else {
                   const age = nowMs - close;
                   if (age < -CLOCK_SKEW_MS) dataProblems.push(`${key}: última vela en el futuro`);
-                  if (age > MAX_DATA_AGE_MS) dataProblems.push(`${key}: última vela con ${(age / 60000).toFixed(1)} min (máximo 75)`);
+                  if (age > MAX_DATA_AGE_MS) dataProblems.push(`${key}: última vela con ${(age / 60000).toFixed(1)} min (máximo 120)`);
                 }
               }
             } catch (error) {
