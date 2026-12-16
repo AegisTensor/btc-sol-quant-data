@@ -36,6 +36,7 @@ jobs:
             // otherwise healthy snapshot approaching the next scheduled refresh.
             const MAX_DATA_AGE_MS = 120 * 60 * 1000;
             const MAX_REPORT_AGE_MS = 90 * 60 * 1000;
+            const REPORT_BUILD_GRACE_MS = 30 * 60 * 1000;
             const CLOCK_SKEW_MS = 120 * 1000;
             const symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"];
             const eventName = context.eventName;
@@ -228,7 +229,17 @@ jobs:
               await closeIssue(dataTitle, `Recuperado: manifiesto y últimas velas 1H válidos al ${new Date(nowMs).toISOString()}.`);
             }
 
-            if (shouldCheckReport) {
+            const currentManifestAgeMs = manifest
+              ? nowMs - Date.parse(manifest.generated_at_utc)
+              : Number.POSITIVE_INFINITY;
+            const reportBuildGraceActive = eventName !== "workflow_run"
+              && Number.isFinite(currentManifestAgeMs)
+              && currentManifestAgeMs >= 0
+              && currentManifestAgeMs < REPORT_BUILD_GRACE_MS;
+
+            if (shouldCheckReport && reportBuildGraceActive) {
+              core.info("Skipping stale-report alert during the 30-minute post-refresh report-generation grace period.");
+            } else if (shouldCheckReport) {
               let reportProblems = [];
               try {
                 const report = await getJson("reports/quant_analysis.json");
