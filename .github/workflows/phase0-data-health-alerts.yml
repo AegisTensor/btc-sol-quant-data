@@ -29,7 +29,10 @@ jobs:
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const nowMs = Date.now();
-            const MAX_DATA_AGE_MS = 75 * 60 * 1000;
+            // Operational alert tolerance is wider than the engine gate:
+            // the hourly collector runs at :17, so a :15 monitor may see an
+            // otherwise healthy snapshot approaching the next scheduled refresh.
+            const MAX_DATA_AGE_MS = 120 * 60 * 1000;
             const MAX_REPORT_AGE_MS = 90 * 60 * 1000;
             const CLOCK_SKEW_MS = 120 * 1000;
             const symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"];
@@ -80,9 +83,18 @@ jobs:
               }
             }
 
+            async function hasOpenIssue(title) {
+              const { data } = await github.rest.issues.listForRepo({
+                owner, repo, state: "open", per_page: 100
+              });
+              return data.some(item => item.title === title);
+            }
+
+            const updateFailureTitle = "[ALERTA] Falló la actualización horaria de datos Spot";
+            const reportFailureTitle = "[ALERTA] Falló la generación del informe cuantitativo";
             const workflowTitles = {
-              "Update Binance Spot Market Data": "[ALERTA] Falló la actualización horaria de datos Spot",
-              "Generate Quant Research Report": "[ALERTA] Falló la generación del informe cuantitativo"
+              "Update Binance Spot Market Data": updateFailureTitle,
+              "Generate Quant Research Report": reportFailureTitle
             };
 
             if (run && workflowTitles[run.name]) {
@@ -147,14 +159,18 @@ jobs:
 
             const dataTitle = "[ALERTA] Datos Spot obsoletos o inválidos";
             if (dataProblems.length) {
-              await openIssue(dataTitle, [
-                "El monitor de Fase 0 detectó que el snapshot de market-data no supera el control operativo.",
-                "",
-                `- Comprobado UTC: ${new Date(nowMs).toISOString()}`,
-                ...dataProblems.map(problem => `- ${problem}`),
-                "",
-                "No utilizar el análisis para decisiones. Revisar el workflow de actualización, el manifiesto y los logs. El umbral operativo es 75 minutos para el manifiesto y la última vela 1H."
-              ].join("\n"));
+              if (await hasOpenIssue(updateFailureTitle)) {
+                core.info("Suppressing duplicate stale-data issue because the market-data workflow failure is already open.");
+              } else {
+                await openIssue(dataTitle, [
+                  "El monitor de Fase 0 detectó que el snapshot de market-data no supera el control operativo.",
+                  "",
+                  `- Comprobado UTC: ${new Date(nowMs).toISOString()}`,
+                  ...dataProblems.map(problem => `- ${problem}`),
+                  "",
+                  "No utilizar el análisis para decisiones. Revisar el workflow de actualización, el manifiesto y los logs. El umbral operativo de alerta es 120 minutos; el data gate del motor permanece en 75 minutos."
+                ].join("\n"));
+              }
             } else {
               await closeIssue(dataTitle, `Recuperado: manifiesto y últimas velas 1H válidos al ${new Date(nowMs).toISOString()}.`);
             }
@@ -185,14 +201,18 @@ jobs:
 
               const reportTitle = "[ALERTA] Informe cuantitativo ausente u obsoleto";
               if (reportProblems.length) {
-                await openIssue(reportTitle, [
-                  "El informe cuantitativo no está disponible o no corresponde al snapshot vigente.",
-                  "",
-                  `- Comprobado UTC: ${new Date(nowMs).toISOString()}`,
-                  ...reportProblems.map(problem => `- ${problem}`),
-                  "",
-                  "Revisar Generate Quant Research Report. No usar un informe anterior como si correspondiera a los datos actuales."
-                ].join("\n"));
+                if (await hasOpenIssue(reportFailureTitle)) {
+                  core.info("Suppressing duplicate stale-report issue because the quant-analysis workflow failure is already open.");
+                } else {
+                  await openIssue(reportTitle, [
+                    "El informe cuantitativo no está disponible o no corresponde al snapshot vigente.",
+                    "",
+                    `- Comprobado UTC: ${new Date(nowMs).toISOString()}`,
+                    ...reportProblems.map(problem => `- ${problem}`),
+                    "",
+                    "Revisar Generate Quant Research Report. No usar un informe anterior como si correspondiera a los datos actuales."
+                  ].join("\n"));
+                }
               } else {
                 await closeIssue(reportTitle, `Recuperado: quant_analysis.json corresponde al manifiesto vigente al ${new Date(nowMs).toISOString()}.`);
               }
