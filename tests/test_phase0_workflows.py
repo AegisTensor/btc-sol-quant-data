@@ -93,10 +93,13 @@ end
         self.assertIn("workflow_dispatch:", workflow)
         self.assertNotIn("schedule:", workflow)
         self.assertNotIn("workflow_run:", workflow)
+        self.assertNotIn("push:", workflow)
+        self.assertNotIn("pull_request:", workflow)
         self.assertNotIn("secrets.", workflow)
         self.assertIn("permissions:\n  contents: read", workflow)
         self.assertIn("https://fapi.binance.com/fapi/v1/time", workflow)
         self.assertIn("https://data.binance.vision/", workflow)
+        self.assertIn('method="GET"', workflow)
         self.assertIn("actions/upload-artifact@", workflow)
         self.assertIn("timeout-minutes: 5", workflow)
 
