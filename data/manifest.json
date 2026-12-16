@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "generated_at_utc": "2026-12-16T22:45:47.005028+00:00",
-  "binance_server_time_utc": "2026-12-16T22:45:46.955000+00:00",
+  "generated_at_utc": "2026-12-16T23:43:52.264624+00:00",
+  "binance_server_time_utc": "2026-12-16T23:43:52.190000+00:00",
   "source": "https://data-api.binance.vision",
   "market": "Binance Spot",
   "api_key_used": false,
@@ -24,7 +24,7 @@
       "classification": "CONFIRMED_EXCHANGE_WIDE_TRADING_HALT",
       "reason": "Spot trading was suspended after a matching-engine bug involving trailing-stop orders; trading resumed at 14:00 UTC.",
       "handling": "Do not synthesize or forward-fill candles inside the halt. Exclude the affected interval and account for the discontinuity at the resumption boundary in time-based indicators and backtests.",
-      "evidence_notes": "Binance states spot trading was disabled at 11:27 UTC and resumed at 14:00 UTC. Binance Public Data maintainers document no BTCUSDT bars from 12:40 to 13:59, a zero-trade 12:00 1h candle with an early close_time, and recommend treating 11:28–14:00 UTC as a halt. This project applies the confirmed Spot-wide event to its BTCUSDT and SOLUSDT datasets.",
+      "evidence_notes": "Binance states Spot trading was disabled at 11:27 UTC and resumed at 14:00 UTC. Binance Public Data maintainers document the BTCUSDT gap and truncated zero-trade 12:00 1h candle. Independently, this repository's market-data snapshot contains the same per-symbol pattern for BTCUSDT, ETHUSDT, SOLUSDT, and XRPUSDT: a zero-trade 12:00 candle with an early close_time (approximately 12:39 UTC), no 13:00 candle, and trading data resuming at 14:00 UTC. The exchange-wide classification is supported by Binance's incident notices; the four-symbol dataset observations are recorded in the corresponding CSV histories and manifest.",
       "sources": [
         {
           "label": "Binance official incident explanation",
@@ -48,12 +48,12 @@
   "datasets": {
     "BTCUSDT_1h": {
       "file": "data/history/BTCUSDT_1h.csv",
-      "sha256": "14f022794505beaff78de793c0832c88a27e740dc0f3b9dccd5ae5e06fc6cfd8",
+      "sha256": "0fecdd3336b8df081cd9422e4bbd0ef71ea086ef8d014a47b4287d80f68a2413",
       "quality": {
-        "rows": 34701,
+        "rows": 34702,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-16T21:00:00+00:00",
-        "last_close_utc": "2026-12-16T21:59:59.999000+00:00",
+        "last_open_utc": "2026-12-16T22:00:00+00:00",
+        "last_close_utc": "2026-12-16T22:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -98,7 +98,7 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797454800000,
+        "expected_last_closed_open_ms": 1797458400000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
@@ -179,12 +179,12 @@
     },
     "ETHUSDT_1h": {
       "file": "data/history/ETHUSDT_1h.csv",
-      "sha256": "4ef5ceed2e327fc1b6d3d416838d7bdb3ba3698e00b1ea16f15b00827c2662c4",
+      "sha256": "16d65ff9c27893b7d16b34d67ebb07f129548b7902199b5b761f9588b7a80ec5",
       "quality": {
-        "rows": 34701,
+        "rows": 34702,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-16T21:00:00+00:00",
-        "last_close_utc": "2026-12-16T21:59:59.999000+00:00",
+        "last_open_utc": "2026-12-16T22:00:00+00:00",
+        "last_close_utc": "2026-12-16T22:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -229,7 +229,7 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797454800000,
+        "expected_last_closed_open_ms": 1797458400000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
@@ -310,12 +310,12 @@
     },
     "SOLUSDT_1h": {
       "file": "data/history/SOLUSDT_1h.csv",
-      "sha256": "77a72891d60a6fe9237071c2aa32e07df59db6c1f16f5b279a93138c716de9b9",
+      "sha256": "2bbb948b35fa73ec78d0ddee9362e6731b0f5e071992d7dc146fa8dfe010b9ec",
       "quality": {
-        "rows": 34701,
+        "rows": 34702,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-16T21:00:00+00:00",
-        "last_close_utc": "2026-12-16T21:59:59.999000+00:00",
+        "last_open_utc": "2026-12-16T22:00:00+00:00",
+        "last_close_utc": "2026-12-16T22:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -360,7 +360,7 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797454800000,
+        "expected_last_closed_open_ms": 1797458400000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
@@ -441,12 +441,12 @@
     },
     "XRPUSDT_1h": {
       "file": "data/history/XRPUSDT_1h.csv",
-      "sha256": "6af84fbeda88ad5ec1586ac7392fdc8afa2f52e89cbdbcefbd9c271820f7c962",
+      "sha256": "3350f1035ea168a9aa70e1ba0793380277d82e509d349bf8a12468d458b606d4",
       "quality": {
-        "rows": 34701,
+        "rows": 34702,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-16T21:00:00+00:00",
-        "last_close_utc": "2026-12-16T21:59:59.999000+00:00",
+        "last_open_utc": "2026-12-16T22:00:00+00:00",
+        "last_close_utc": "2026-12-16T22:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -491,7 +491,7 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797454800000,
+        "expected_last_closed_open_ms": 1797458400000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
