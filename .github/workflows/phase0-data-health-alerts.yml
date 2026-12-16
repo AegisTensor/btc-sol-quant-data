@@ -265,8 +265,12 @@ jobs:
 
               const reportTitle = "[ALERTA] Informe cuantitativo ausente u obsoleto";
               if (reportProblems.length) {
-                if (await hasOpenIssue(reportFailureTitle)) {
-                  core.info("Suppressing duplicate stale-report issue because the quant-analysis workflow failure is already open.");
+                if (
+                  await hasOpenIssue(reportFailureTitle)
+                  || await hasOpenIssue(updateFailureTitle)
+                  || await hasOpenIssue(missedScheduleTitle)
+                ) {
+                  core.info("Suppressing duplicate stale-report issue because an upstream workflow failure or missed collector schedule is already open.");
                 } else {
                   await openIssue(reportTitle, [
                     "El informe cuantitativo no está disponible o no corresponde al snapshot vigente.",
