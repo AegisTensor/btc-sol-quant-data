@@ -122,9 +122,36 @@ class BacktestDataGateTests(unittest.TestCase):
     def test_backtest_blocks_snapshot_with_76_minute_old_candle(self):
         with tempfile.TemporaryDirectory() as tmp:
             history, manifest, now_utc = self._build_snapshot(Path(tmp))
-            with self.assertRaisesRegex(qe.DataGateError, "1h data is stale at analysis time"):
+            with self.assertRaisesRegex(qe.DataGateError, "Snapshot is stale at analysis time"):
                 qb.run_backtest(
                     history, manifest, now_utc=now_utc + timedelta(minutes=66)
+                )
+
+    def test_backtest_allows_stale_snapshot_only_with_explicit_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            history, manifest, now_utc = self._build_snapshot(Path(tmp))
+            report, _ = qb.run_backtest(
+                history,
+                manifest,
+                now_utc=now_utc + timedelta(minutes=66),
+                allow_stale_snapshot=True,
+            )
+            self.assertEqual(report["data_freshness"]["status"], "STALE_ALLOWED")
+            self.assertTrue(report["data_freshness"]["stale_snapshot_override_requested"])
+            self.assertTrue(report["data_freshness"]["stale_snapshot_override_used"])
+            self.assertTrue(report["configuration"]["allow_stale_snapshot"])
+            self.assertTrue(report["configuration"]["stale_snapshot_override_used"])
+            self.assertGreater(report["data_freshness"]["data_age_minutes"], 75.0)
+
+    def test_stale_override_does_not_allow_future_candles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            history, manifest, now_utc = self._build_snapshot(Path(tmp))
+            with self.assertRaisesRegex(qe.DataGateError, "latest candle close is in the future"):
+                qb.run_backtest(
+                    history,
+                    manifest,
+                    now_utc=now_utc - timedelta(minutes=15),
+                    allow_stale_snapshot=True,
                 )
 
 
