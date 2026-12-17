@@ -2,8 +2,8 @@
 """Read-only, bounded inventory of Binance's public USD-M archive listing.
 
 The script uses the official data.binance.vision website UI for prefix listings.
-It does not call the undocumented/unsupported regional S3 listing hostname and
-does not access fapi.binance.com. It downloads at most one representative ZIP
+It does not call the undocumented/unsupported regional S3 listing hostname
+or any Futures REST API. It downloads at most one representative ZIP
 per logical dataset solely to verify one published SHA-256 checksum and inspect
 a small CSV sample.
 """
