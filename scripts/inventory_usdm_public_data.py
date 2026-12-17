@@ -28,13 +28,14 @@ from typing import Any
 BASE_URL = "https://data.binance.vision/"
 OUTPUT_PATH = Path("diagnostics/usdm-public-data-inventory.json")
 USER_AGENT = "QuantLab-USD-M-public-data-inventory/1.0"
-LIST_DELAY_SECONDS = 1.0
-MAX_PAGES_PER_PREFIX = 6
-MAX_TOTAL_PAGES = 300
+LIST_DELAY_SECONDS = 1.5
+MAX_PAGES_PER_PREFIX = 4
+MAX_TOTAL_PAGES = 180
+MAX_TOTAL_RUNTIME_SECONDS = 8 * 60
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 MAX_CHECKSUM_BYTES = 32 * 1024
 MAX_SAMPLE_ROWS = 3000
-NAVIGATION_TIMEOUT_MS = 20_000
+NAVIGATION_TIMEOUT_MS = 15_000
 
 SAMPLE_SYMBOLS = [
     {"symbol": "BTCUSDT", "role": "benchmark"},
@@ -200,8 +201,10 @@ def _time_to_ms(value: str) -> int | None:
         return None
 
 def infer_resolution_ms(timestamps: list[str]) -> int | None:
-    parsed = sorted({_time_to_ms(value) for value in timestamps})
-    parsed = [value for value in parsed if value is not None]
+    parsed = sorted({
+        timestamp for value in timestamps
+        if (timestamp := _time_to_ms(value)) is not None
+    })
     deltas = [right - left for left, right in zip(parsed, parsed[1:]) if right > left]
     if not deltas:
         return None
@@ -464,6 +467,7 @@ def run_inventory() -> dict[str, Any]:
     errors: list[str] = []
     pages_used = 0
     budget_exhausted = False
+    inventory_clock_started = time.monotonic()
     from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
 
     with sync_playwright() as playwright:
@@ -495,7 +499,10 @@ def run_inventory() -> dict[str, Any]:
             complete = False
             try:
                 for page_number in range(MAX_PAGES_PER_PREFIX):
-                    if pages_used >= MAX_TOTAL_PAGES:
+                    if (
+                        pages_used >= MAX_TOTAL_PAGES
+                        or time.monotonic() - inventory_clock_started >= MAX_TOTAL_RUNTIME_SECONDS
+                    ):
                         budget_exhausted = True
                         break
                     if current_url in seen_urls:
@@ -572,6 +579,7 @@ def run_inventory() -> dict[str, Any]:
             "minimum_delay_seconds_between_listing_pages": LIST_DELAY_SECONDS,
             "max_pages_per_prefix": MAX_PAGES_PER_PREFIX,
             "max_total_pages": MAX_TOTAL_PAGES,
+            "max_listing_runtime_seconds": MAX_TOTAL_RUNTIME_SECONDS,
             "max_archive_download_bytes": MAX_ARCHIVE_BYTES,
             "max_checksum_download_bytes": MAX_CHECKSUM_BYTES,
             "historical_bulk_download": False,
