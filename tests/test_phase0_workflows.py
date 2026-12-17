@@ -103,6 +103,26 @@ end
         self.assertIn("actions/upload-artifact@", workflow)
         self.assertIn("timeout-minutes: 5", workflow)
 
+    def test_usdm_archive_inventory_workflow_is_manual_and_secretless(self):
+        workflow = self._read(".github/workflows/inventory-usdm-public-data.yml")
+        script = self._read("scripts/inventory_usdm_public_data.py")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertNotIn("schedule:", workflow)
+        self.assertNotIn("workflow_run:", workflow)
+        self.assertNotIn("push:", workflow)
+        self.assertNotIn("pull_request:", workflow)
+        self.assertNotIn("secrets.", workflow)
+        self.assertIn("permissions:\\n  contents: read", workflow)
+        self.assertIn("timeout-minutes: 15", workflow)
+        self.assertIn("python3 scripts/inventory_usdm_public_data.py", workflow)
+        self.assertIn("actions/upload-artifact@", workflow)
+        self.assertIn("diagnostics/usdm-public-data-inventory.json", workflow)
+        self.assertIn("https://data.binance.vision/", script)
+        self.assertNotIn("s3-ap-northeast-1.amazonaws.com", script)
+        self.assertNotIn("fapi.binance.com", script)
+        self.assertIn("MAX_ARCHIVE_BYTES", script)
+        self.assertIn("MAX_TOTAL_PAGES", script)
+
     def test_market_data_commit_message_covers_all_four_assets(self):
         workflow = self._read(".github/workflows/update-market-data.yml")
         self.assertIn("Update BTC/ETH/SOL/XRP Spot market data", workflow)
