@@ -112,7 +112,7 @@ end
         self.assertNotIn("push:", workflow)
         self.assertNotIn("pull_request:", workflow)
         self.assertNotIn("secrets.", workflow)
-        self.assertIn("permissions:\\n  contents: read", workflow)
+        self.assertIn("permissions:\n  contents: read", workflow)
         self.assertIn("timeout-minutes: 15", workflow)
         self.assertIn("python3 scripts/inventory_usdm_public_data.py", workflow)
         self.assertIn("actions/upload-artifact@", workflow)
