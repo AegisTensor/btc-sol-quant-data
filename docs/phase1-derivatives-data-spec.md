@@ -21,7 +21,7 @@ Principios obligatorios:
 
 ## 2. Conectividad: condición previa, no supuesto
 
-### 2.1 Qué está documentado y qué falta comprobar
+### 2.1 Evidencia documental y resultado de conectividad
 
 Binance documenta GET https://fapi.binance.com/fapi/v1/time como endpoint REST público de hora del servidor. Sin embargo, la conectividad desde GitHub-hosted ya no es una hipótesis pendiente: el diagnóstico ejecutado desde el runner GitHub-hosted obtuvo HTTP 451. Por decisión operativa, fapi.binance.com queda clasificado como **NO UTILIZABLE DESDE GITHUB-HOSTED** para este proyecto. No se configurarán reintentos sobre otras rutas, proxies, VPN, espejos ni hostnames para eludir la restricción.
 
@@ -29,7 +29,7 @@ La evidencia concreta describe el egress y la imagen probados; la decisión de i
 
 ### 2.2 Workflow manual de diagnóstico autorizado
 
-El workflow .github/workflows/diagnose-usdm-connectivity.yml ya está incluido en este PR. Su alcance queda cerrado a:
+El workflow preexistente .github/workflows/diagnose-usdm-connectivity.yml conserva el alcance de diagnóstico que se autorizó y ya fue ejecutado. Su configuración es:
 
 - Único disparador: workflow_dispatch. No incluye cron, workflow_run, push ni pull_request.
 - Runner GitHub-hosted ubuntu-latest; timeout máximo del job: 5 minutos.
@@ -67,7 +67,7 @@ El archivo público oficial https://data.binance.vision queda como fuente de arc
 | Index price klines | Helper oficial download-futures-indexPriceKlines.py admite um, ficheros diarios y mensuales. | **PUBLICACIÓN DOCUMENTADA**; inventariar disponibilidad real por símbolo/intervalo. |
 | Premium index klines | Helper oficial download-futures-premiumIndexKlines.py admite um, ficheros diarios y mensuales. | **PUBLICACIÓN DOCUMENTADA**; inventariar disponibilidad real por símbolo/intervalo. |
 | Daily metrics (OI, ratios y taker) | El issue oficial #211 muestra el prefijo data/futures/um/daily/metrics/BTCUSDT/ y una muestra con columnas create_time, symbol, sum_open_interest, sum_open_interest_value, count_toptrader_long_short_ratio, sum_toptrader_long_short_ratio, count_long_short_ratio, sum_taker_long_short_vol_ratio. El issue #558 informa de archivos diarios actuales, pero es un reporte de usuario, no una definición de esquema en el README. | **PREFIJO Y MUESTRA REPORTADOS EN EL REPOSITORIO OFICIAL**; esquema, vigencia por símbolo y semántica temporal requieren inventario. Las columnas top-trader no se utilizarán. |
-| Funding rate | El issue oficial #495 reporta archivos bajo data/futures/um/monthly/fundingRate/<SYMBOL>/ y seis sidecars CHECKSUM verificados por su autor. | **ARCHIVO MENSUAL REPORTADO**; el README/helper no lo documenta formalmente. FundingRate diario no está confirmado. |
+| Funding rate | El issue oficial #495 reporta archivos bajo data/futures/um/monthly/fundingRate/{SYMBOL}/ y seis sidecars CHECKSUM verificados por su autor. | **ARCHIVO MENSUAL REPORTADO**; el README/helper no lo documenta formalmente. FundingRate diario no está confirmado. |
 | Basis, OI histórico independiente, global long/short y liquidaciones | No se identificó una familia de archivos USD-M para estos datasets en el README ni en los helpers oficiales consultados. | **NO CONFIRMADO EN EL ARCHIVO PÚBLICO**; no asumir que existen ni reconstruir valores ausentes. |
 
 El issue #491 documenta reportes de cambios silenciosos de la convención temporal de create_time (etiquetas de fin/inicio de ventana y cambio de 5 minutos). El issue #558 también reporta republicaciones de métricas. Son reportes del repositorio que exigen validación de filas; no son una especificación formal de Binance. No se debe alinear metrics con velas usando solo el texto de create_time sin comprobar el contenido y registrar las discontinuidades.
@@ -144,7 +144,7 @@ El workflow .github/workflows/inventory-usdm-public-data.yml está autorizado co
 - DAMDUSDT como contrato reciente (anunciado para 2026-12-08);
 - LITUSDT como ticker reutilizado que sirve para probar la cautela con históricos deslistados, sin tratarlo como identificador inmutable del antiguo contrato.
 
-Por símbolo inspecciona daily/metrics, daily/monthly/fundingRate y los prefijos daily/monthly/{klines,markPriceKlines,indexPriceKlines,premiumIndexKlines}/<symbol>/<1h|4h|1d>/. Registra por prefijo:
+Por símbolo inspecciona daily/metrics, daily/monthly/fundingRate y los prefijos daily/monthly/{klines,markPriceKlines,indexPriceKlines,premiumIndexKlines}/{symbol}/{interval}/. Registra por prefijo:
 - estado HTTP/listado y si la paginación parece completa;
 - cantidad de ZIP listados, primer/último nombre observado y período (daily/monthly);
 - intervalo nominal del prefijo y, cuando una muestra permite extraer timestamps, resolución observada y número de filas de muestra.
