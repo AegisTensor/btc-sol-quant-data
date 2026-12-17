@@ -164,7 +164,7 @@ def extract_listing_links(anchors: list[dict[str, Any]], current_url: str) -> tu
         elif _is_zip_filename(text):
             files.add(unquote(PurePosixPath(text).name))
         label = " ".join((text.lower(), rel, title))
-        if href and (
+        if href and urlparse(absolute).hostname == "data.binance.vision" and (
             "next" in label
             or rel == "next"
             or "marker=" in absolute.lower()
@@ -461,6 +461,57 @@ def build_checksum_targets(records: list[dict[str, Any]]) -> list[dict[str, Any]
         time.sleep(1.0)
     return targets
 
+def build_logical_dataset_summaries(
+    records: list[dict[str, Any]], checksums: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    summaries: list[dict[str, Any]] = []
+    for checksum in checksums:
+        dataset_key = checksum.get("dataset", "")
+        if ":" in dataset_key:
+            dataset, interval = dataset_key.split(":", 1)
+        else:
+            dataset, interval = dataset_key, None
+        listings = [
+            {
+                "symbol": record["symbol"],
+                "period": record["period"],
+                "prefix": record["prefix"],
+                "listing_status": record["listing_status"],
+                "http_status": record["http_status"],
+                "files_count": record["files_count"],
+                "first_file": record["first_file"],
+                "last_file": record["last_file"],
+                "first_file_observed": record["first_file_observed"],
+                "last_file_observed": record["last_file_observed"],
+                "listing_complete": record["listing_complete"],
+                "pages": record["pages"],
+            }
+            for record in records
+            if record["dataset"] == dataset and record["interval"] == interval
+        ]
+        inspection = checksum.get("sample_inspection", {})
+        summaries.append({
+            "dataset": dataset,
+            "interval": interval,
+            "listings_by_symbol_and_period": listings,
+            "sample_symbol": checksum.get("symbol"),
+            "sample_period": checksum.get("period"),
+            "sample_file": checksum.get("sample_file"),
+            "columns": inspection.get("columns"),
+            "column_count": inspection.get("column_count"),
+            "columns_source": inspection.get("columns_source"),
+            "timestamp_column": inspection.get("timestamp_column"),
+            "median_observed_interval_ms": inspection.get("median_observed_interval_ms"),
+            "median_observed_interval_seconds": inspection.get("median_observed_interval_seconds"),
+            "checksum_verification_status": checksum.get("verification_status"),
+            "expected_sha256": checksum.get("expected_sha256"),
+            "observed_sha256": checksum.get("observed_sha256"),
+            "archive_size_bytes": checksum.get("archive_size_bytes"),
+            "checksum_error": checksum.get("error"),
+        })
+    return summaries
+
+
 def run_inventory() -> dict[str, Any]:
     started = utc_now()
     records: list[dict[str, Any]] = []
@@ -481,6 +532,8 @@ def run_inventory() -> dict[str, Any]:
                 "http_status": None,
                 "pages": 0,
                 "files_count": 0,
+                "first_file": None,
+                "last_file": None,
                 "first_file_observed": None,
                 "last_file_observed": None,
                 "listing_complete": False,
@@ -532,6 +585,8 @@ def run_inventory() -> dict[str, Any]:
                 record["first_file_observed"] = min(collected) if collected else None
                 record["last_file_observed"] = max(collected) if collected else None
                 record["listing_complete"] = complete
+                record["first_file"] = min(collected) if collected and complete else None
+                record["last_file"] = max(collected) if collected and complete else None
                 if record["listing_status"].startswith("HTTP_"):
                     pass
                 elif collected:
@@ -554,11 +609,31 @@ def run_inventory() -> dict[str, Any]:
     checksums = build_checksum_targets(records)
     completed = utc_now()
     incomplete_listings = sum(not item["listing_complete"] for item in records)
+    unresolved_statuses = {
+        "NO_OBJECT_LINKS_OR_LAYOUT_UNRECOGNIZED",
+        "LISTING_INCOMPLETE_NO_OBJECT_LINKS",
+        "TIMEOUT",
+        "LISTING_ERROR",
+        "GLOBAL_PAGE_BUDGET_EXHAUSTED",
+    }
+    unresolved_listings = sum(
+        item["listing_status"] in unresolved_statuses
+        or item["listing_status"].startswith("HTTP_")
+        for item in records
+    )
     checksum_failures = sum(
         item.get("verification_status") not in {"VERIFIED", "NO_REPRESENTATIVE_ZIP_LISTED"}
         for item in checksums
     )
-    status = "COMPLETE" if incomplete_listings == 0 and checksum_failures == 0 and not budget_exhausted else "PARTIAL"
+    logical_datasets = build_logical_dataset_summaries(records, checksums)
+    status = (
+        "COMPLETE"
+        if incomplete_listings == 0
+        and unresolved_listings == 0
+        and checksum_failures == 0
+        and not budget_exhausted
+        else "PARTIAL"
+    )
     return {
         "schema_version": 1,
         "inventory_type": "metadata_only_usdm_public_archive_inventory",
@@ -590,8 +665,10 @@ def run_inventory() -> dict[str, Any]:
         "listing_pages_used": pages_used,
         "global_page_budget_exhausted": budget_exhausted,
         "incomplete_listing_count": incomplete_listings,
+        "unresolved_listing_count": unresolved_listings,
         "checksum_sample_count": len(checksums),
         "checksum_verification_failures": checksum_failures,
+        "datasets": logical_datasets,
         "prefixes": [
             {key: value for key, value in record.items() if key != "files"}
             for record in records
