@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "generated_at_utc": "2026-12-17T15:51:27.313401+00:00",
-  "binance_server_time_utc": "2026-12-17T15:51:27.257000+00:00",
+  "generated_at_utc": "2026-12-17T16:54:09.405522+00:00",
+  "binance_server_time_utc": "2026-12-17T16:54:09.328000+00:00",
   "source": "https://data-api.binance.vision",
   "market": "Binance Spot",
   "api_key_used": false,
@@ -48,12 +48,12 @@
   "datasets": {
     "BTCUSDT_1h": {
       "file": "data/history/BTCUSDT_1h.csv",
-      "sha256": "e3ba81cc7d01501d0550e1dcbd795141f3973bb5afcc455631fcae0ca1c7179d",
+      "sha256": "e640c387345166ab6d4d6e6a311aeddf54c29d78f2984c8f33d9ba0357fe55ec",
       "quality": {
-        "rows": 34718,
+        "rows": 34719,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-17T14:00:00+00:00",
-        "last_close_utc": "2026-12-17T14:59:59.999000+00:00",
+        "last_open_utc": "2026-12-17T15:00:00+00:00",
+        "last_close_utc": "2026-12-17T15:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -98,7 +98,7 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797516000000,
+        "expected_last_closed_open_ms": 1797519600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
@@ -109,12 +109,12 @@
     },
     "BTCUSDT_4h": {
       "file": "data/history/BTCUSDT_4h.csv",
-      "sha256": "fd35a52b67b39dc20df90df4ab18d2273f1883ea21ddeeb9cf807308e5b15fa8",
+      "sha256": "400f5db2989c595527fbcd3205437f5918671608fea5b14eeab5df43eddd4d59",
       "quality": {
-        "rows": 8679,
+        "rows": 8680,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-17T08:00:00+00:00",
-        "last_close_utc": "2026-12-17T11:59:59.999000+00:00",
+        "last_open_utc": "2026-12-17T12:00:00+00:00",
+        "last_close_utc": "2026-12-17T15:59:59.999000+00:00",
         "gaps_count": 0,
         "gap_ranges_count": 0,
         "gap_examples": [],
@@ -133,11 +133,11 @@
         "close_time_anomalies": [],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797494400000,
+        "expected_last_closed_open_ms": 1797508800000,
         "freshness_lag_ms": 0,
         "quality_status": "HEALTHY"
       },
-      "new_rows_this_run": 0,
+      "new_rows_this_run": 1,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 0
@@ -179,12 +179,12 @@
     },
     "ETHUSDT_1h": {
       "file": "data/history/ETHUSDT_1h.csv",
-      "sha256": "be08101f1d0427a2c0876ab73fb03e1c97760b59877d7c8ba8c6b180c23dafdd",
+      "sha256": "b052b66c8fb275de656d5f93261e2cdad7e4aed1b9d1b1b42c6f547be3d43987",
       "quality": {
-        "rows": 34718,
+        "rows": 34719,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-17T14:00:00+00:00",
-        "last_close_utc": "2026-12-17T14:59:59.999000+00:00",
+        "last_open_utc": "2026-12-17T15:00:00+00:00",
+        "last_close_utc": "2026-12-17T15:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -229,7 +229,7 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797516000000,
+        "expected_last_closed_open_ms": 1797519600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
@@ -240,12 +240,12 @@
     },
     "ETHUSDT_4h": {
       "file": "data/history/ETHUSDT_4h.csv",
-      "sha256": "dbd6bb68cb172a14041587c7eb8ed08b0d3aaaf36e636aedd06cf2fd96c61e39",
+      "sha256": "eba44d4a7e0fd6a773baf7763c9ebef181a4e50f25810086c4b402e867879698",
       "quality": {
-        "rows": 8679,
+        "rows": 8680,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-17T08:00:00+00:00",
-        "last_close_utc": "2026-12-17T11:59:59.999000+00:00",
+        "last_open_utc": "2026-12-17T12:00:00+00:00",
+        "last_close_utc": "2026-12-17T15:59:59.999000+00:00",
         "gaps_count": 0,
         "gap_ranges_count": 0,
         "gap_examples": [],
@@ -264,11 +264,11 @@
         "close_time_anomalies": [],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797494400000,
+        "expected_last_closed_open_ms": 1797508800000,
         "freshness_lag_ms": 0,
         "quality_status": "HEALTHY"
       },
-      "new_rows_this_run": 0,
+      "new_rows_this_run": 1,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 0
@@ -310,12 +310,12 @@
     },
     "SOLUSDT_1h": {
       "file": "data/history/SOLUSDT_1h.csv",
-      "sha256": "e501c33a9c7e368fd63ac44d95bd5f5948c1c9b69fa30ae07014755a5f4ecc0c",
+      "sha256": "ae76bd7cd03848c70f0dd444fb04dcaed03503fee76091a7dc4b5005c11dc1d3",
       "quality": {
-        "rows": 34718,
+        "rows": 34719,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-17T14:00:00+00:00",
-        "last_close_utc": "2026-12-17T14:59:59.999000+00:00",
+        "last_open_utc": "2026-12-17T15:00:00+00:00",
+        "last_close_utc": "2026-12-17T15:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -360,7 +360,7 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797516000000,
+        "expected_last_closed_open_ms": 1797519600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
@@ -371,12 +371,12 @@
     },
     "SOLUSDT_4h": {
       "file": "data/history/SOLUSDT_4h.csv",
-      "sha256": "cc874b6cc96f738a3d86e31f075246017e8381b2d3b623d7fd3772cc242290d9",
+      "sha256": "a2f9f40c8640533d13b77b10140c06b9a3eab616c0660b600dd1b5d7965e5c22",
       "quality": {
-        "rows": 8679,
+        "rows": 8680,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-17T08:00:00+00:00",
-        "last_close_utc": "2026-12-17T11:59:59.999000+00:00",
+        "last_open_utc": "2026-12-17T12:00:00+00:00",
+        "last_close_utc": "2026-12-17T15:59:59.999000+00:00",
         "gaps_count": 0,
         "gap_ranges_count": 0,
         "gap_examples": [],
@@ -395,11 +395,11 @@
         "close_time_anomalies": [],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797494400000,
+        "expected_last_closed_open_ms": 1797508800000,
         "freshness_lag_ms": 0,
         "quality_status": "HEALTHY"
       },
-      "new_rows_this_run": 0,
+      "new_rows_this_run": 1,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 0
@@ -441,12 +441,12 @@
     },
     "XRPUSDT_1h": {
       "file": "data/history/XRPUSDT_1h.csv",
-      "sha256": "b5c88e700f19d624c2d40349146bbc8a24aa47ba01b1299188bfdc98d663eb00",
+      "sha256": "b92fee50d5c66bb8bc96d03f558a69f1dc5d0138d031bb9c699481c681381a70",
       "quality": {
-        "rows": 34718,
+        "rows": 34719,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-17T14:00:00+00:00",
-        "last_close_utc": "2026-12-17T14:59:59.999000+00:00",
+        "last_open_utc": "2026-12-17T15:00:00+00:00",
+        "last_close_utc": "2026-12-17T15:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -491,7 +491,7 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797516000000,
+        "expected_last_closed_open_ms": 1797519600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
@@ -502,12 +502,12 @@
     },
     "XRPUSDT_4h": {
       "file": "data/history/XRPUSDT_4h.csv",
-      "sha256": "2233d6833da3d2bc9a1c515002699997a9a8b63add84ff0291be6220a919966b",
+      "sha256": "12bcee7c5fe07c938fa8beccaad7d1a6b82df48a6efd58217dbc87cfc48bf9be",
       "quality": {
-        "rows": 8679,
+        "rows": 8680,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-17T08:00:00+00:00",
-        "last_close_utc": "2026-12-17T11:59:59.999000+00:00",
+        "last_open_utc": "2026-12-17T12:00:00+00:00",
+        "last_close_utc": "2026-12-17T15:59:59.999000+00:00",
         "gaps_count": 0,
         "gap_ranges_count": 0,
         "gap_examples": [],
@@ -526,11 +526,11 @@
         "close_time_anomalies": [],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797494400000,
+        "expected_last_closed_open_ms": 1797508800000,
         "freshness_lag_ms": 0,
         "quality_status": "HEALTHY"
       },
-      "new_rows_this_run": 0,
+      "new_rows_this_run": 1,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 0
