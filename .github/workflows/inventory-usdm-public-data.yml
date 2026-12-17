@@ -1,0 +1,34 @@
+name: Inventory USD-M Binance Public Data archive
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    name: Read-only USD-M archive inventory
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # pinned action revision
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # pinned action revision
+        with:
+          python-version: "3.12"
+      - name: Install browser automation dependency
+        run: python3 -m pip install --disable-pip-version-check --no-input playwright==1.66.0
+      - name: Install Chromium
+        run: python3 -m playwright install --with-deps chromium
+      - name: Inventory official public prefixes and verify representative checksums
+        run: python3 scripts/inventory_usdm_public_data.py
+      - name: Upload inventory JSON
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: usdm-public-data-inventory-\${{ github.run_id }}
+          path: diagnostics/usdm-public-data-inventory.json
+          if-no-files-found: warn
+          retention-days: 30
