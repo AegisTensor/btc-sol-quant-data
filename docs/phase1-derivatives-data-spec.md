@@ -1,0 +1,390 @@
+# Especificación propuesta — Fase 1: datos de derivados USDⓈ-M
+
+**Estado:** especificación aprobada por el operador con alcance de implementación limitado al diagnóstico manual de conectividad.  
+**Verificación documental:** 2026-12-16.  
+**Alcance:** adquisición, archivo y control de calidad de datos públicos oficiales de Binance USDⓈ-M Futures. No define señales, estrategias, costes de ejecución, parámetros de riesgo, tamaños de posición ni apalancamiento.
+
+> **Límite vigente:** el único código de Fase 1 autorizado en esta etapa es el workflow manual .github/workflows/diagnose-usdm-connectivity.yml (solo workflow_dispatch, sin secretos y sin cron). No está autorizada la captura continua, la ingesta de datasets, el scanner, el backtester, un runner propio, la configuración de almacenamiento ni ningún otro workflow de Fase 1.
+
+## 1. Objetivo y principios
+
+La Fase 1 debe proporcionar un conjunto reproducible y auditable de datos públicos del mercado USDⓈ-M para investigar contratos perpetuos USDT. El resultado es una fuente de datos, no un sistema operativo de trading.
+
+Principios obligatorios:
+
+- Solo endpoints públicos de mercado que no requieran credenciales. No se solicitarán ni utilizarán API keys, endpoints MARKET_DATA que requieran clave, datos de cuenta, permisos privados ni órdenes.
+- No se opera. No se llaman endpoints TRADE, USER_DATA, USER_STREAM ni de gestión de cuenta.
+- No se fabrican valores, no se hace forward-fill y no se interpreta un registro ausente como cero.
+- Cada serie conserva el timestamp del evento y el timestamp de captura. Todos los timestamps se normalizan a UTC y se conserva el valor original en milisegundos.
+- La pertenencia al universo se registra históricamente. No se construye un backtest usando solo contratos que siguen listados hoy.
+- Si conectividad, calidad, cobertura o frescura no supera el data gate, el resultado es BLOCKED o DEGRADED; nunca un snapshot aparentemente vigente.
+
+## 2. Conectividad: condición previa, no supuesto
+
+### 2.1 Qué está documentado y qué falta comprobar
+
+Binance documenta GET https://fapi.binance.com/fapi/v1/time como prueba de conectividad REST y consulta de hora del servidor, con peso IP 1. Sin embargo, el bloqueo por región/egress desde runners GitHub-hosted ubicados en EE. UU. debe tratarse como **escenario probable**, no como una excepción remota. Binance ha explicado públicamente que impide a residentes de EE. UU. acceder a Binance.com y que utiliza IP como una de sus señales de control. Esa declaración describe el acceso a la plataforma global y **no prueba por sí sola** que todo endpoint público y anónimo de market data deba devolver 403/451; por eso la respuesta REST concreta se verificará desde el runner. Fuente: https://www.binance.com/en/blog/leadership/1942426221780409327
+
+La documentación de API confirma el host oficial fapi.binance.com, pero no garantiza accesibilidad desde una región/red concreta. No se debe diseñar un colector continuo sobre ese host para GitHub-hosted antes de obtener evidencia del diagnóstico manual.
+
+### 2.2 Workflow manual de diagnóstico autorizado
+
+El workflow .github/workflows/diagnose-usdm-connectivity.yml ya está incluido en este PR. Su alcance queda cerrado a:
+
+- Único disparador: workflow_dispatch. No incluye cron, workflow_run, push ni pull_request.
+- Runner GitHub-hosted ubuntu-latest; timeout máximo del job: 5 minutos.
+- Permiso mínimo contents: read; no usa secretos, API keys de Binance, tokens de storage ni credenciales de cuenta.
+- Una sola petición HTTPS GET a https://fapi.binance.com/fapi/v1/time y una sola petición GET a un archivo pequeño .CHECKSUM de Binance Public Data. Sin reintentos, backfill ni descarga de velas.
+- Captura DNS, resultado TLS, status HTTP, duración, bytes/respuesta acotada, error, tiempos locales y desfase del reloj respecto de serverTime.
+- Registra SHA, run ID, imagen/variables disponibles del runner y un aviso de que GitHub no garantiza exponer la región exacta de egress.
+- Publica resumen en el log y diagnostics/usdm-connectivity.json como artefacto con retención de 30 días. Un endpoint bloqueado queda representado en el informe; no se intenta sortear la restricción.
+
+Campos principales: checked_at_utc, runner_image, dns_addresses, tls_ok, http_status, elapsed_ms, server_time_ms, clock_skew_ms, error_class, error_message, fapi_reachable y archive_reachable. Los estados DNS, TLS, timeout, HTTP 403/451/5xx y JSON inválido quedan diferenciados.
+
+**Cómo interpretar el resultado:** la ejecución del workflow puede terminar correctamente aunque la conexión a Binance esté bloqueada; el estado de conectividad está en el JSON y en el resumen. Un resultado positivo solo acredita esa imagen/egress en ese momento, no una garantía permanente. Se podrán repetir ejecuciones manuales para comprobar estabilidad; no se programan automáticamente.
+
+### 2.3 Plan B previo: si REST no es accesible desde GitHub-hosted
+
+Se asume como probable que el egress de GitHub-hosted en EE. UU. pueda encontrar restricciones al acceder a la API global de Binance. El plan B se define antes de intentar cualquier colector:
+
+| Fuente/entorno | Uso permitido en el plan B | Ventajas | Límites y condición |
+|---|---|---|---|
+| **Binance Public Data** — data.binance.vision | Backfill de klines USD-M 1h/4h/1d y, si el inventario confirma los objetos, mark price, index price y premium-index klines. | Fuente oficial de Binance, batch descargable, con checksum. | No es un feed en vivo. No se presupone que incluya OI, basis, funding, global long/short, taker ratio ni snapshots de libro. Por sí sola no repone métricas de ventana corta ni garantiza snapshots diarios de exchangeInfo/24h ticker. |
+| **Runner propio, en región permitida** | Solo se evalúa después del diagnóstico; permitiría probar los mismos endpoints oficiales REST desde la ubicación autorizada por el operador. | Puede resolver la limitación de egress y sostener captura periódica si las condiciones del servicio lo permiten. | No se crea ni configura ahora. Solo se evalúa con aislamiento/ephemeral runner o repositorio privado y mitigaciones de seguridad de la sección 2.4. No se usa para evadir restricciones geográficas, contractuales o legales. |
+
+**Plan B operativo:** si fapi no responde correctamente desde Actions, se podrá continuar únicamente con investigación batch parcial basada en los archivos históricos oficiales que se confirmen existentes. Si REST no está disponible desde una ubicación permitida, las series OI histórico, basis, funding, ratios long/short y taker con retención limitada no podrán mantenerse con continuidad; el proyecto deberá detener ese tramo y esperar la evaluación autorizada del runner propio. No se sustituirá Binance por proveedor externo ni se afirmará que el archivo público contiene métricas que no enumera.
+
+El inventario real de data.binance.vision deberá probarse por símbolo/intervalo/tipo de dato y con checksum. Si un objeto no existe o falla la verificación, su cobertura será UNAVAILABLE o DEGRADED, nunca reconstruida con datos sintéticos.
+
+### 2.4 Riesgos y mitigaciones de un runner propio en un repositorio público
+
+El repositorio actual es **público**. GitHub advierte que los runners self-hosted no tienen garantía de ejecutarse en máquinas efímeras y limpias y que un pull request de un fork puede ejecutar código no confiable en el runner; por ello recomienda casi nunca usar self-hosted runners con repositorios públicos. Fuentes: https://docs.github.com/en/actions/reference/security/secure-use y https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners
+
+Mitigaciones mínimas si el operador aprueba evaluar esa infraestructura después del diagnóstico:
+
+1. **No conectar un runner persistente al repositorio público.** Preferir un repositorio privado separado para la infraestructura de captura; alternativamente, usar una VM/runner ephemeral de un solo job y destruir VM, discos temporales y registro del runner al terminar.
+2. Usar runner ephemeral/JIT con un solo job y limpieza verificable; nunca ejecutar workflows de pull_request/forks en un runner que tenga acceso a datos, almacenamiento o red privada.
+3. Separar usuario/VM, filesystem, red y credenciales del equipo personal. Sin home compartido, SSH agent, sockets Docker privilegiados, credenciales cloud del host ni acceso al metadata service.
+4. Restringir egress a hosts oficiales estrictamente necesarios y acceso entrante de administración; no montar carpetas o volúmenes de otras aplicaciones.
+5. Aplicar permisos mínimos a GITHUB_TOKEN, no exponer secretos a workflows de PR y usar environments con aprobación para cualquier futuro secreto de almacenamiento. El runner de diagnóstico actual no contiene ni necesita secretos.
+6. Fijar las actions a SHA revisado, mantener sistema y runner actualizados, registrar audit logs externamente y rotar/revocar credenciales ante cualquier incidente.
+7. Restringir quién puede lanzar manualmente el workflow de captura y quién puede modificar su rama privada; revisar código antes de cualquier ejecución con secretos.
+
+**Decisión actual:** no se crea runner propio ni repositorio privado espejo ahora. Solo queda autorizada la ejecución del workflow manual en GitHub-hosted. La evaluación de runner propio requiere diagnóstico completo, ubicación permitida y aprobación posterior.
+
+
+## 3. Cobertura de datos y límites de historial
+
+La tabla resume las rutas oficiales documentadas. Cuando Binance no declara una ventana máxima, se indica y se exige probar el backfill antes de prometer cobertura.
+
+| Dataset | Endpoint USDⓈ-M | Historial/limitación documentada | Tratamiento propuesto |
+|---|---|---|---|
+| Klines de contrato | GET /fapi/v1/klines | Identificación por open time; máximo 1.500 barras por petición. La documentación no declara aquí una ventana máxima de retención. | Histórico por símbolo e intervalos 1h, 4h y 1d; paginar por tiempo y reconciliar con archivo oficial. Preservar quote volume, trade count y taker-buy volumes. |
+| Mark price klines | GET /fapi/v1/markPriceKlines | Máximo 1.500 barras; no se declara aquí una ventana máxima. | Dataset separado del precio de contrato; alinear por intervalo y open time sin sustituirlo por close del contrato. |
+| Index price klines | GET /fapi/v1/indexPriceKlines | Endpoint histórico documentado; comprobar parámetros/cobertura por símbolo durante el diagnóstico. | Dataset separado y con la clave pair/symbol entregada por Binance. |
+| Premium-index klines | GET /fapi/v1/premiumIndexKlines | Serie histórica documentada; comprobar disponibilidad en el archivo público. | Serie propia; no inferirla restando dos series de otra frecuencia. |
+| Mark/index/funding actuales | GET /fapi/v1/premiumIndex | Snapshot actual: mark price, index price, último funding rate y próximo funding time. No es una serie histórica. | Captura puntual con retrieved_at_utc; no confundir el último rate mostrado con un registro de funding liquidado. |
+| Funding ejecutado | GET /fapi/v1/fundingRate | Máximo 1.000 registros por petición. La documentación consultada no fija una ventana máxima de retención. | Iniciar captura incremental y probar paginación histórica. No prometer cobertura completa hasta confirmar el primer timestamp recuperable por símbolo. |
+| Parámetros de funding | GET /fapi/v1/fundingInfo | Informa símbolos con cambios de cap/floor o intervalo de funding; comparte límite IP con fundingRate. | Guardar cambios de cap, floor e intervalo como eventos versionados. |
+| Open interest actual | GET /fapi/v1/openInterest | Observación actual por símbolo; no reconstruye por sí sola una serie histórica. | Guardar snapshots con hora de captura y valor bruto. |
+| Estadísticas históricas de OI | GET /futures/data/openInterestHist | **Solo el último mes**; máximo 500 registros; períodos discretos. Si no hay trades, un período puede no aparecer y no se devuelve una fila artificial de cero. | Comenzar a recolectar cuanto antes. Mantener timestamps faltantes como ausentes y documentar gaps. |
+| Basis | GET /futures/data/basis | **Solo los últimos 30 días**; máximo 500 registros; requiere pair, contractType y period. | Captura continua. Registrar basis y basisRate devueltos por Binance; no recalcularlos con precios de cierre no sincronizados. |
+| Global long/short account ratio | GET /futures/data/globalLongShortAccountRatio | **Solo los últimos 30 días**; máximo 500 registros; endpoint público documentado. | Capturar incrementalmente para símbolos del universo acordado. |
+| Taker buy/sell ratio/volumen | GET /futures/data/takerlongshortRatio | **Solo los últimos 30 días**; máximo 500 registros. Devuelve buy/sell volume y ratio. | Capturar incrementalmente y guardar ambos volúmenes y el ratio. |
+| Top-trader long/short account/position | /futures/data/topLongShortAccountRatio y /topLongShortPositionRatio | Marcados como MARKET_DATA; requieren header X-MBX-APIKEY; ventana documentada de 30 días. | **Fuera del alcance inicial** por la regla de no usar API keys. No solicitar claves ni hacerlos dependencia obligatoria. |
+| Spread y profundidad | GET /fapi/v1/ticker/bookTicker y GET /fapi/v1/depth | Snapshots actuales; no proporcionan por sí mismos historial de libro. bookTicker excluye órdenes RPI. | Capturar snapshots solo para la shortlist reducida. No simular profundidad histórica sin archivo real. |
+| ADL risk | GET /fapi/v1/symbolAdlRisk | Rating por símbolo low/medium/high; actualización documental cada 30 minutos. | Capturar rating y updateTime; etiqueta temporal, no señal. |
+
+### 3.1 Qué se puede reconstruir del archivo oficial
+
+El repositorio oficial binance/binance-public-data describe datos agregados en ficheros diarios/mensuales, con publicación diaria al día siguiente y mensual el primer lunes. Su guía de scripts para Futures declara descargas USD-M de indexPriceKlines, markPriceKlines y premiumPriceKlines desde 2020-01-01. El README identifica también la procedencia de las klines USD-M (/fapi/v1/klines) y aggTrades.
+
+Comprobación requerida antes de declarar reconstruible cualquier dataset:
+
+1. Enumerar el árbol público real para USD-M, tipos de datos, intervalos, símbolos y fechas; no inferir existencia por el nombre de otro script.
+2. Descargar un archivo pequeño de al menos un contrato activo y uno deslistado, si existe en el archivo.
+3. Verificar el .CHECKSUM publicado, tamaño, esquema, timestamp/unidad y cobertura.
+4. Comparar una muestra de filas del archivo con REST cuando la conectividad esté disponible.
+5. Registrar por dataset el primer/último timestamp recuperable y los intervalos ausentes.
+
+La documentación pública consultada **no enumera** un archivo histórico oficial para OI, basis, global long/short, taker ratio ni un archivo público de liquidaciones. No se asumirá que puede recuperarse retrospectivamente el mes que ya haya vencido en los endpoints de ventana corta. La primera acción, tras aprobar la arquitectura, debe ser comenzar a guardar esas métricas.
+
+## 4. Universo del scanner y sesgo de supervivencia
+
+### 4.1 Construcción del universo vigente
+
+Obtener el inventario vigente desde GET /fapi/v1/exchangeInfo y mantener **todo el universo de contratos perpetuos USDT activos** como universo base de observación:
+
+- contractType == PERPETUAL
+- quoteAsset == USDT y marginAsset == USDT
+- status == TRADING
+- preservar symbol, pair, baseAsset, quoteAsset, marginAsset, onboardDate, deliveryDate, pricePrecision, quantityPrecision y todos los filtros del contrato.
+
+No usar el símbolo por sí solo como clave histórica: registrar identidad del contrato, par, fechas y cambios de metadatos. Archivar diariamente el exchangeInfo completo con SHA-256. El endpoint devuelve reglas actuales, no un histórico de estados pasados.
+
+Para el universo completo se recogerán datos base relativamente baratos: metadatos de contrato, ticker 24h (quoteVolume, priceChangePercent y número de operaciones) y klines 1h/4h/1d. La cobertura profunda se limitará a una shortlist dinámica de **25–50 contratos**, ordenada inicialmente por quote volume de 24h en USDT. Este ranking prioriza la captura; no es filtro de elegibilidad de trading ni regla de estrategia.
+
+Preservar tickSize, stepSize, minQty, límites de precio/cantidad y notional cuando estén presentes. Estos campos describen restricciones del instrumento; guardarlos no modifica el dimensionamiento de riesgo ni autoriza órdenes.
+
+### 4.2 Métricas de liquidez observadas
+
+Para todo el universo vigente obtener los datos ligeros de mercado:
+- Volumen y quote volume de 24h, cambio porcentual y número de operaciones mediante GET /fapi/v1/ticker/24hr.
+- Klines de contrato 1h/4h/1d.
+
+Para la shortlist profunda de 25–50 símbolos, y no para todos por defecto, obtener:
+- Mejor bid/ask y cantidades mediante GET /fapi/v1/ticker/bookTicker.
+- Snapshot de profundidad mediante GET /fapi/v1/depth.
+- Open interest y estadísticas históricas de OI, funding, basis, global long/short y taker ratio.
+- Mark/index/premium y rating ADL cuando se definan frecuencia y pesos de endpoint.
+
+Los filtros de quote volume, spread, profundidad y edad se decidirán solo después de medir distribuciones; no se fija umbral de inclusión en esta especificación.
+
+Calcular y guardar, sin descartar el dato bruto:
+
+- spread_bps = 10.000 × (ask - bid) / ((ask + bid) / 2).
+- Notional visible acumulado de bids y asks dentro de ±0,5% y ±1% del mid, por lado.
+- Quote volume 24h en USDT y edad de la última observación.
+- Profundidad insuficiente, spread anómalo y ausencia de book como etiquetas explícitas.
+
+El libro público no representa necesariamente toda la liquidez ejecutable: Binance documenta que órdenes RPI no aparecen en bookTicker. Un snapshot REST es una instantánea, no una reconstrucción de cola ni una garantía de fill.
+
+### 4.3 Edad, riesgo y etiquetado
+
+Derivar contract_age_days desde onboardDate y la hora de referencia del snapshot. Guardar la edad como variable. La antigüedad y las etiquetas de riesgo se medirán para todo el universo; los mínimos de edad se decidirán después de observar distribuciones, sin fijar ahora un umbral, incluidos 90 días.
+
+Etiquetas recomendadas, sin alterar selección de estrategias:
+
+- NEW_CONTRACT: contrato con historial corto desde onboardDate.
+- ADL_HIGH, ADL_MEDIUM, ADL_LOW: rating de symbolAdlRisk.
+- LOW_24H_QUOTE_VOLUME, WIDE_SPREAD, SHALLOW_BOOK: etiquetas calculadas con distribuciones observadas; los umbrales quedan pendientes.
+- FUNDING_CAP_CHANGED, FUNDING_INTERVAL_CHANGED: cambio comunicado por fundingInfo.
+- DELIST_ANNOUNCED, SUSPENDED, SETTLING, NOT_TRADING: estado/evento del contrato.
+- OI_GAP, METRIC_STALE, DATA_DEGRADED: problemas de observación, no condiciones de mercado.
+
+El rating ADL oficial se actualiza cada 30 minutos y considera concentración, profundidad, volatilidad, apalancamiento medio y utilización de margen. Almacenar el rating con su timestamp; un rating viejo no es actual.
+
+### 4.4 Evitar sesgo de supervivencia
+
+El conjunto de backtest no puede construirse consultando solo la lista vigente de exchangeInfo. Mantener una tabla append-only de eventos de universo:
+
+symbol, pair, contract_type, event_type, effective_at_utc, observed_at_utc, source, source_url, raw_status, notes.
+
+Eventos mínimos: LISTED, TRADING, SUSPENDED, SETTLING, DELIST_ANNOUNCED, DELISTED y UNKNOWN_STATUS.
+
+Fuentes de reconstrucción: snapshots históricos de exchangeInfo desde el inicio de esta captura; directorios de Binance Public Data que conserven ficheros de símbolos retirados; anuncios oficiales de listado/deslistado y cambios de contrato. exchangeInfo por sí solo es el estado actual y no basta para reconstruir una lista histórica completa. Si las fechas no se pueden verificar, etiquetar HISTORY_INCOMPLETE y no inventar fecha de salida.
+
+Para cada timestamp de backtest, la elegibilidad debe basarse en el estado efectivo en ese momento. Incluir contratos deslistados si existe histórico utilizable y conservar motivo/momento en que dejaron el universo.
+
+## 5. Esquema de datasets y manifiesto
+
+### 5.1 Estructura de almacenamiento propuesta
+
+    data/
+      futures_um/
+        universe/
+          exchange_info/
+          universe_events.csv
+          ticker_24hr/
+          klines/<SYMBOL>/{1h,4h,1d}.csv
+        deep_metrics/
+          selected_symbols.json
+          mark_price_klines/<SYMBOL>/<INTERVAL>.csv
+          index_price_klines/<SYMBOL>/<INTERVAL>.csv
+          premium_index_klines/<SYMBOL>/<INTERVAL>.csv
+          funding_rate/<SYMBOL>.csv
+          funding_info/
+          open_interest_hist/<SYMBOL>.csv
+          open_interest_snapshots/<SYMBOL>.csv
+          basis/<SYMBOL>.csv
+          global_long_short/<SYMBOL>.csv
+          taker_long_short/<SYMBOL>.csv
+          book_ticker/<SYMBOL>.csv
+          depth_snapshots/<SYMBOL>/
+      futures_manifest.json
+      futures_data_status.md
+
+La estructura es lógica; no obliga a guardar todos los ficheros en Git. Los nombres exactos y particionado temporal se congelarán después de medir volumen y probar el archivo público.
+
+### 5.2 Campos normalizados mínimos
+
+Toda observación debe incluir symbol, pair cuando proceda, contract_type, event_time_ms, event_time_utc, retrieved_at_utc, source_endpoint, source (solo BINANCE_REST o BINANCE_PUBLIC_DATA), schema_version y campos de calidad.
+
+- **Klines de contrato:** open/close time, OHLC, volume original, quote asset volume, number of trades, taker-buy base volume y taker-buy quote volume. Preservar orden y semántica de campos Binance.
+- **Mark/index/premium klines:** OHLC y timestamps de la serie correspondiente; no insertar volumen de contrato si el endpoint no lo devuelve.
+- **Funding:** fundingTime, fundingRate, markPrice asociado, rateType si existe, intervalo efectivo de funding y timestamps de captura.
+- **Open interest:** separar snapshot instantáneo (openInterest) de estadísticas por período (sumOpenInterest, sumOpenInterestValue). No mezclar contratos/base/quote units sin conservar el campo y unidad originales.
+- **Basis:** futuresPrice, indexPrice, basis, basisRate, annualizedBasisRate, contractType, pair, timestamp y period.
+- **Long/short global:** longShortRatio, longAccount, shortAccount, timestamp y period.
+- **Taker:** buySellRatio, buyVol, sellVol, timestamp y period.
+- **Libro:** lastUpdateId/timestamps, mid, best bid/ask, niveles bid/ask y límite de profundidad solicitado; separar snapshots de diffs WebSocket si se añade esa capacidad.
+- **Universo/riesgo:** raw exchangeInfo, ticker 24h, bookTicker, métricas derivadas de depth, fechas onboard/delivery, filtros, estado y ADL rating con hora de observación.
+
+Los ratios top-trader quedan excluidos explícitamente: no se usarán endpoints que requieran API key. No se incorporan velas 1m ni aggTrades. Las liquidaciones tampoco son requisito de Fase 1.
+
+Los números monetarios/cantidades se conservarán sin truncamiento (string decimal de origen o conversión decimal exacta); no usar float binario como almacenamiento canónico. Los datos crudos y CSV/Parquet normalizado deben poder vincularse al mismo lote de ingestión.
+
+### 5.3 Manifiesto
+
+futures_manifest.json debe contener:
+
+- schema_version, collector_version, commit SHA, generated_at_utc, binance_server_time_utc, checked_at_utc y market = "Binance USD-M Futures".
+- api_key_used = false, trading_access_used = false, orders_sent = false.
+- Configuración de endpoints/periodos/universo y hash SHA-256 del snapshot exchangeInfo.
+- Por dataset/partición: path, símbolo, intervalo/periodo, primer/último timestamp, filas, bytes, SHA-256, source, retrieved_at, estado de calidad y huecos.
+- Resumen de frescura por familia, estado HEALTHY/DEGRADED/STALE/BLOCKED, errores/reintentos y motivos de exclusión.
+- Identificador del lote y hash de archivos originales; guardar checksum público del ZIP cuando Binance lo publique y registrar el resultado de su verificación.
+
+No publicar manifiesto de éxito si faltan datasets obligatorios para el alcance declarado. Puede publicarse snapshot parcial, pero debe etiquetarse DEGRADED y enumerar exactamente símbolos/series ausentes.
+
+### 5.4 Data gate y frescura propuesta
+
+El gate de derivados debe validar hashes, esquema, campos, unidades, timezone, duplicados, monotonicidad, consistencia de claves, alineación por período, timestamps futuros, cobertura del universo y estado del contrato. Comparar la hora del runner con /fapi/v1/time cuando REST haya superado el diagnóstico.
+
+Umbrales de partida **propuestos para probar**, no umbrales operativos ya aprobados:
+
+| Familia | Frescura propuesta | Razón |
+|---|---:|---|
+| Última vela de contrato 1h | ≤75 min | Reutiliza el control existente como referencia de datos; no cambia estrategia alguna. |
+| Mark/index/premium 1h | ≤75 min y cierre alineado con kline de contrato | Evita comparar barras de horas distintas. |
+| Métricas 15m (OI hist, basis, global L/S, taker) | ≤30 min para dos períodos | Detecta que el endpoint de ventana corta dejó de actualizarse. |
+| Snapshot mark/index/funding actual y bookTicker | ≤60 s al capturarse | Son datos puntuales; no se deben reutilizar como realtime. |
+| Depth de la shortlist | ≤60 s para etiquetar liquidez actual | El libro cambia rápidamente; no sirve como liquidez histórica fuera del timestamp. |
+| exchangeInfo/universe | ≤24 h | Estados, filtros y contratos pueden cambiar. |
+| ADL risk | ≤60 min | Se actualiza cada 30 min; duplicar ese intervalo deja margen de retraso. |
+
+Para 4h/1d, comprobar que la última barra usada está cerrada según hora del servidor y corresponde al último cierre esperado; no bloquear por exigir que una vela diaria se actualice cada hora. Confirmar los límites definitivos con datos reales y calendario efectivo antes de congelarlos.
+
+Un override de datos obsoletos, si en el futuro se habilita en una herramienta puramente histórica, debe ser opt-in, estar ausente de workflows automáticos por defecto y registrar requested, used, motivos y edades por dataset. No puede relajar hash, calidad, alineación, timezone ni rechazo de timestamps futuros.
+
+### 5.5 Estimación de tamaño y almacenamiento
+
+La estimación previa por 25/100/250 símbolos se debe recalcular con el universo real y la nueva separación de cobertura. Como orden de magnitud, 7 años de klines 1h/4h/1d generan ~79.000 barras por símbolo y familia. La captura base para todo el universo incluye OHLCV 1h/4h/1d y snapshots ligeros (exchangeInfo/ticker 24h); mark/index/premium y métricas profundas se limitan inicialmente a la shortlist de 25–50 contratos.
+
+**No se ha medido todavía el volumen de archivos reales.** Antes de aprobar un bucket se medirá, con al menos 3 muestras (contrato líquido, contrato de menor liquidez y contrato deslistado), tamaño CSV/Parquet, tamaño gzip/zstd, bytes por día/mes, cantidad de objetos, crecimiento de retención y coste de recuperar un año de datos. Proyectar:
+- Base: número real de perpetuos USDT × klines 1h/4h/1d + snapshots de universo.
+- Profundo: 25–50 símbolos × frecuencia aprobada de OI/basis/funding/ratios/taker/book.
+- Crecimiento de nuevos contratos, retención y copias/versiones.
+
+**Propuesta barata/gratuita a evaluar, sin elegir proveedor todavía:**
+
+| Opción | Cuota gratuita/precio oficial consultado 16/12/2026 | Ventajas | Secretos/variables que exigiría el futuro uploader |
+|---|---|---|---|
+| **Cloudflare R2 Standard (preferida para prueba)** | 10 GB-month, 1 millón de operaciones Class A y 10 millones Class B por mes; egress gratuito. Sobre cuota, el precio estándar pasa a USD 0,0185/GB-month para altas nuevas desde 01/01/2027; suscripciones existentes conservan USD 0,015 hasta 15/03/2027. | API S3 compatible, sin egress, cuota gratuita suficiente para medir una muestra inicial. | Secretos: R2_ACCESS_KEY_ID y R2_SECRET_ACCESS_KEY. Variables no secretas: R2_ACCOUNT_ID, R2_BUCKET, R2_ENDPOINT y R2_REGION=auto. Crear credencial Object Read & Write limitada a un bucket/prefijo, no una clave global de cuenta. |
+| **Backblaze B2 Standard (alternativa)** | Primeros 10 GB gratuitos; tarifa publicada desde USD 6,95/TB/mes; egress gratuito hasta 3× el almacenamiento mensual promedio y luego USD 0,01/GB según la página de precios vigente. | S3-compatible y coste de almacenamiento bajo; útil como comparación real de coste. | Secretos: B2_APPLICATION_KEY_ID y B2_APPLICATION_KEY. Variables: bucket, endpoint y región. Clave limitada al bucket y permisos mínimos. |
+
+R2 documenta la API compatible con S3 y la generación de Access Key ID/Secret Access Key limitadas a buckets específicos; B2 requiere Application Key ID/Application Key. Las credenciales no se crearán ahora. Si en el futuro se aprueba R2/B2, se guardarán en GitHub Actions Secrets/Environment protegidos, nunca en el repositorio, logs ni artifacts; variables como account ID, bucket y endpoint se guardarán como configuración no secreta. El workflow de diagnóstico actual no requiere ninguno de estos secretos.
+
+Política de repositorio:
+- GitHub main: código, tests y documentación.
+- GitHub market-data: manifiesto pequeño, informes de salud, snapshots pequeños y metadatos del universo. No subir datasets grandes ni históricos acumulativos.
+- Almacenamiento de objetos externo con versionado/lifecycle para CSV/Parquet/ZIP; en Git guardar solo índice lógico, tamaño, ETag/checksum y SHA-256.
+- No usar Git LFS ni commits diarios de varios GB como archivo principal. Medir antes de elegir y aprobar un presupuesto/tope de gasto y política de retención.
+
+
+## 6. Frecuencia, límites y recuperación de errores
+
+Frecuencias de diseño para una futura etapa de captura, pendientes de aprobación posterior al diagnóstico:
+
+| Trabajo | Cobertura | Cadencia de diseño | Observaciones |
+|---|---|---|---|
+| exchangeInfo y eventos del universo | Todos los perpetuos USDT | Diario y al detectar cambios | Snapshot completo append-only para identificar altas, suspensiones y deslistados. |
+| ticker/24hr | Todos los perpetuos USDT | Cada 15–60 min a evaluar | Solicitar conjunto completo en una petición si el endpoint lo admite; conservar quoteVolume, priceChangePercent y trade count. |
+| Klines contrato 1h/4h/1d | Todos los perpetuos USDT | Después de cada cierre del intervalo | Sin 1m ni aggTrades. Verificar peso/coste antes de congelar la cadencia. |
+| Mark/index/premium klines | Shortlist de 25–50 | 1h/4h/1d al cierre, si se confirma su valor/coste | No ampliar a todo el universo sin medir pesos y storage. |
+| OI hist, basis, global L/S y taker | Shortlist de 25–50 | Cada 15 min, período 15m, sujeto a límite y continuidad | Captura prioritaria por retención REST de solo 30 días. |
+| openInterest, premiumIndex y funding | Shortlist de 25–50 | 15–60 min o según actualización real | Snapshot/último funding; no fingir histórico continuo donde el endpoint no lo entrega. |
+| bookTicker y depth | Shortlist de 25–50 | bookTicker 1–5 min; depth 5–15 min para muestra reducida | Los datos son snapshots, no archivo de order-book completo. |
+| Captura bajo demanda | Cualquier símbolo que dispare un evento | Tras el evento, consultar historial disponible y comenzar observación adicional | Ejemplo: variación porcentual grande en 24h o aumento atípico de volumen. Los umbrales se decidirán tras medir distribuciones; no quedan fijados aquí. Cuando se dispare el evento, consultar retrospectivamente la ventana rodante de hasta 30 días que documentan los endpoints OI hist, basis, global long/short y taker ratio; paginar por timestamp respetando el máximo de 500 registros por respuesta y guardar el backfill con su hora de captura. Si el evento se detecta fuera de la retención o la paginación deja huecos, marcar HISTORY_INCOMPLETE y no inventar registros. |
+| Backfill de archivo oficial | Todos los símbolos/intervalos con objeto disponible | Diario para archivos diarios; reconciliación mensual | Verificar existencia y checksum antes de confirmar cobertura. |
+
+La shortlist profunda se recalcula de forma reproducible usando quoteVolume 24h en USDT como ranking inicial y se registra en selected_symbols.json; el tamaño operativo queda entre 25 y 50 símbolos. Es un ranking para priorizar recolección, no filtro de trading. Un evento de alerta puede añadir temporalmente un símbolo fuera de la shortlist; registrar motivo, hora de entrada y salida de la lista.
+
+El scheduler de GitHub Actions no es un reloj de mercado. Sus horarios pueden retrasarse; una cadencia configurada a 15 min no garantiza captura cada 15 min. Si no se demuestra continuidad para métricas de ventana corta, reducir el alcance o, tras aprobación, evaluar un colector persistente en región permitida. No declarar completa una serie con huecos.
+
+Gestión de límites:
+
+- Leer rateLimits de exchangeInfo y vigilar X-MBX-USED-WEIGHT-*; respetar pesos específicos.
+- Para fundingRate, la documentación actual especifica límite compartido de 500 peticiones/5 min/IP con fundingInfo cuando limit ≤200, y 100/5 min cuando limit >200; limit máximo 1.000.
+- Para OI hist, basis, ratios y taker, la documentación muestra peso IP 0, límite específico por endpoint y máximos de filas; peso cero no permite concurrencia ilimitada.
+- HTTP 429: parar y respetar Retry-After, aplicar backoff y reducir concurrencia. HTTP 418: suspender peticiones hasta fin del ban indicado; no reintentar en bucle. Incumplimientos repetidos pueden extender el bloqueo.
+- HTTP 403/451 o fallo DNS/TLS: clasificar como bloqueo de red/región/WAF a investigar; no rotar IPs para eludirlo.
+- 5xx/timeouts: reintentos limitados con backoff exponencial y jitter para GET idempotente; registrar request, respuesta y recuperación. No convertir 5xx en ceros.
+- Respuestas vacías: distinguir “sin observación” de “cero real”; en OI hist, Binance advierte que períodos sin trades pueden no incluir fila.
+- Persistir checkpoint por endpoint/símbolo/periodo y reanudar desde último timestamp confirmado; escribir temporalmente y publicar solo cuando hash y validación del lote estén completos.
+- Alertar en métricas de ventana corta si último punto excede frescura. Una respuesta parcial no debe sobrescribir dato válido.
+
+## 7. Límites de GitHub Actions y datos en tiempo real
+
+GitHub-hosted jobs tienen un límite documentado de ejecución de 6 horas. Un job que permanezca conectado a WebSocket termina al alcanzar el límite; Actions funciona por ejecuciones programadas/eventos, no como garantía 24/7. Es apropiado para backfill batch, validación, descarga de archivos y recolecciones periódicas con tolerancia a retrasos; no es la base apropiada para capturar eventos continuamente.
+
+El stream público USDⓈ-M !forceOrder@arr es un **snapshot parcial**: como máximo emite la orden de liquidación más grande por símbolo dentro de cada ventana de 1.000 ms y no emite evento cuando no hay orden en esa ventana. No representa todas las liquidaciones. **Las liquidaciones no son requisito de Fase 1** y no se añadirá stream, endpoint ni infraestructura para ellas en esta etapa. La captura realtime de liquidaciones queda fuera del alcance explícitamente aprobado.
+
+Si en otra fase se solicitara captura continua de otros streams públicos, se requeriría un proceso WebSocket persistente y autorizado, separado de workflows batch, con reconexión, control de secuencias, persistencia append-only, heartbeat independiente y gestión de backpressure. No se implementa ni se evalúa ahora.
+
+## 8. Plan de pruebas
+
+1. **Conectividad:** workflow manual en runner real; DNS, TLS, REST time, status y duración; archivo público por separado. Capturar fallo sin reintentos persistentes.
+2. **Contratos API:** fixtures congeladas de exchangeInfo, klines, mark/index/premium, funding, OI, basis, ratios, taker, ticker, depth y ADL; validar tipos/campos.
+3. **Historial:** paginación sin solapamiento perdido/duplicado; primer/último timestamp; endpoint con solo 30 días; cobertura ausente sin filas inventadas.
+4. **Archivo público:** verificar ZIP/checksum; columnas, timestamps y comparación REST vs archive en muestra.
+5. **Integridad:** SHA-256, manifiesto, tamaño/filas, orden temporal, claves únicas, decimales, unidades y UTC.
+6. **Data gate:** stale, futuro, skew, duplicados, gaps, símbolos no alineados, contrato no vigente, metadata caducada y snapshot parcial; no producir salida HEALTHY.
+7. **Rate limit/error handling:** simulaciones 429 con Retry-After, 418, 403/451, 5xx, timeout, JSON inválido, vacío y reintento idempotente.
+8. **Universo:** contrato reciente, activo, suspendido y deslistado; backtest histórico no limitado a contratos vigentes.
+9. **Storage:** restaurar lote desde objeto externo usando manifest/hash; verificar que Git no recibe grandes archivos.
+10. **No-trading:** revisión estática asegura que colector solo tiene GET público aprobado, sin órdenes, secretos ni llamadas de cuenta.
+
+## 9. Criterios de aceptación propuestos para Fase 1
+
+- Diagnóstico manual ejecutado desde el runner objetivo y evidencia JSON archivada. Acceso REST aprobado o Plan B documentado; no asumir conectividad.
+- Para cada endpoint requerido, contrato de respuesta y límite/retención verificados por petición real. No habilitar polling global sobre endpoints no probados.
+- Universo completo de perpetuos USDT con snapshots de exchangeInfo/ticker 24h y klines 1h/4h/1d; backfill oficial probado, checksums y cobertura por símbolo/intervalo reportada.
+- Cobertura profunda continua de 25–50 contratos priorizados inicialmente por quoteVolume 24h; mark/index/premium, OI, funding, basis, global L/S, taker y datos de libro según cadencias aprobadas.
+- Captura bajo demanda de símbolos fuera de la shortlist cuando disparen un evento de observación aprobado; los huecos deben quedar identificados y no se rellenan con cero.
+- Recolección prospectiva de OI hist, basis, global L/S y taker durante al menos 30 días para cada símbolo incluido en la shortlist profunda continua. Los huecos se cuantifican; no se rellenan.
+- Snapshots diarios del universo y eventos de listado/deslistado; fixtures de contrato deslistado cubiertas por tests; fechas sin evidencia etiquetadas como incompletas.
+- Manifiesto con schema/version, timestamps, hashes, frescura, calidad y origen por dataset; data gate bloquea datos obsoletos, corruptos, futuros o desalineados.
+- Tests unitarios y de integración pasan en CI. Logs e informe reproducible resumen endpoints, requests, límites, filas, tamaños, cobertura y errores.
+- Siete días consecutivos de workflows batch programados exitosos para datasets con cadencia diaria/horaria y monitor operativo. Para métricas limitadas a 30 días, la cobertura prospectiva debe acumularse antes de declararlas completas.
+- Sin modificaciones a reglas, estrategias, costes, parámetros de riesgo ni workflows Spot existentes; sin claves Binance y sin órdenes.
+- Dataset completo con política de almacenamiento/restauración aprobada; no publicar datasets grandes ni históricos acumulativos en Git.
+- Sin 1m, aggTrades, top-trader ratios ni liquidaciones en esta fase.
+
+## 10. Decisiones que permanecen abiertas
+
+Las siguientes decisiones del operador ya están resueltas para el diseño actual:
+
+- Fuente de mercado: solo Binance REST y Binance Public Data oficial; no proveedor externo de datos.
+- Conectividad: aprobado el diagnóstico manual; acceso fapi desde Actions aún no se considera probado.
+- Runner propio: solo evaluar después del diagnóstico, en la región permitida por el operador y con las mitigaciones de la sección 2.4. No autorizado construirlo ni desplegarlo ahora.
+- Universo: todo el universo de perpetuos USDT para datos base; captura profunda continua solo para 25–50 contratos líquidos.
+- Métricas profundas fuera de shortlist: captura bajo demanda al activarse un evento (por ejemplo variación grande de 24h). Los umbrales se decidirán después de medir distribuciones.
+- Top-trader ratios excluidos.
+- Velas 1h/4h/1d; no 1m ni aggTrades.
+- Almacenamiento: nada grande en Git; medir tamaños antes de elegir R2/B2 u otro bucket. No se crean credenciales ni buckets ahora.
+- Liquidaciones: fuera del requisito de Fase 1.
+
+Después de ejecutar el diagnóstico solo quedarán por decidir, con evidencia:
+
+1. Si el resultado de fapi permite REST desde GitHub-hosted o si el Plan B limita la primera etapa a Binance Public Data.
+2. Si procede evaluar un runner propio en región permitida, ephemeral/aislado o con separación en repositorio privado.
+3. El proveedor/coste/retención del almacenamiento externo, tras medir volumen real y restauración de muestra.
+4. El tamaño exacto de shortlist (25, 50 o dinámica entre ambos), cadencia efectiva y umbrales de filtros/eventos, definidos con distribuciones observadas, sin optimizar estrategias.
+5. La cadencia de captura de métricas limitadas a 30 días y el grado de continuidad que el runner realmente pueda sostener.
+
+## 11. Fuentes oficiales consultadas (16/12/2026)
+
+1. [Binance USDⓈ-M Futures — General API Information](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info) — host REST fapi.binance.com, timestamps y códigos HTTP.
+2. [Binance USDⓈ-M Futures — Market Data REST API](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api) — endpoint de hora, exchangeInfo, klines, mark/index/premium, funding, OI, basis, ratios, ticker, depth, ADL risk y límites específicos.
+3. [Binance Public Data — README](https://github.com/binance/binance-public-data) — organización de datos diarios/mensuales, checksums, klines/trades y cadencia de publicación.
+4. [Binance Public Data — Python helpers](https://github.com/binance/binance-public-data/blob/master/python/README.md) — herramientas de descarga USD-M indexPriceKlines, markPriceKlines y premiumPriceKlines desde 2020-01-01.
+5. [Binance USDⓈ-M Futures — Change Log](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/change-log) — cambios WebSocket y streams de liquidación.
+6. [Binance — How Binance Fights to Keep People in Blocked Jurisdictions Off Our Platform](https://www.binance.com/en/blog/leadership/1942426221780409327) — Binance describe controles por jurisdicción y uso de IP para restringir acceso a Binance.com; no prueba por sí solo el bloqueo del endpoint público fapi.
+7. [GitHub Actions — Secure use reference](https://docs.github.com/en/actions/reference/security/secure-use) y [Adding self-hosted runners](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners) — riesgos de runners persistentes en repositorios públicos y recomendación de repositorios privados.
+8. [Cloudflare R2 — Pricing](https://developers.cloudflare.com/r2/pricing/) — cuota gratuita, operaciones, egress y precios consultados el 16/12/2026.
+9. [Cloudflare R2 — S3 API credentials](https://developers.cloudflare.com/r2/get-started/s3/) — scope de permisos por bucket, Access Key ID, Secret Access Key y endpoint.
+10. [Backblaze B2 — Pricing](https://www.backblaze.com/cloud-storage/pricing) — primeros 10 GB gratuitos, precio publicado y egress incluido.
+11. [GitHub Actions — Usage limits](https://docs.github.com/en/actions/reference/limits) — límites de ejecución de jobs GitHub-hosted y self-hosted.
+
+Las rutas y límites son una lectura de la documentación vigente en la fecha indicada; Binance puede cambiarlos. La implementación debe volver a comprobar el catálogo oficial y registrar resultados efectivos antes de consumir un endpoint.

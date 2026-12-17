@@ -88,6 +88,21 @@ end
         self.assertIn('"allow_stale_snapshot": allow_stale_snapshot', source)
         self.assertIn('"stale_snapshot_override_used": data_freshness["stale_snapshot_override_used"]', source)
 
+    def test_usdm_connectivity_diagnostic_is_manual_and_secretless(self):
+        workflow = self._read(".github/workflows/diagnose-usdm-connectivity.yml")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertNotIn("schedule:", workflow)
+        self.assertNotIn("workflow_run:", workflow)
+        self.assertNotIn("push:", workflow)
+        self.assertNotIn("pull_request:", workflow)
+        self.assertNotIn("secrets.", workflow)
+        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertIn("https://fapi.binance.com/fapi/v1/time", workflow)
+        self.assertIn("https://data.binance.vision/", workflow)
+        self.assertIn('method="GET"', workflow)
+        self.assertIn("actions/upload-artifact@", workflow)
+        self.assertIn("timeout-minutes: 5", workflow)
+
     def test_market_data_commit_message_covers_all_four_assets(self):
         workflow = self._read(".github/workflows/update-market-data.yml")
         self.assertIn("Update BTC/ETH/SOL/XRP Spot market data", workflow)
