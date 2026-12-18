@@ -225,7 +225,7 @@ def detect_header(first_row: list[str]) -> bool:
     normalized = {cell.strip().lower() for cell in first_row}
     known = {
         "create_time", "symbol", "fundingtime", "funding_time",
-        "open_time", "opentime", "timestamp", "time",
+        "open_time", "opentime", "timestamp", "time", "calc_time", "calctime",
     }
     return bool(normalized & known)
 
@@ -238,7 +238,10 @@ def _sample_timestamp_column(
     body = rows[start:]
     normalized = [name.lower() for name in columns or []]
     candidates: list[int] = []
-    for name in ("create_time", "fundingtime", "funding_time", "timestamp", "time", "open_time"):
+    for name in (
+        "create_time", "fundingtime", "funding_time", "calc_time",
+        "calctime", "timestamp", "time", "open_time",
+    ):
         if name in normalized:
             candidates.append(normalized.index(name))
     if dataset in PRICE_DATASETS and not header_present:
