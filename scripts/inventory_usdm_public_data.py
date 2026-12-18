@@ -685,7 +685,7 @@ def run_inventory() -> dict[str, Any]:
         "interpretation_notes": [
             "A listing parser/layout failure is not evidence that a dataset does not exist.",
             "Observed first/last file names and counts are exact only when listing_complete is true.",
-            "At most one representative ZIP is downloaded per logical dataset (family plus interval where applicable).",
+            "Exactly one representative ZIP is downloaded per logical dataset family; klines families use the 1h sample.",
             "LITUSDT is a reused ticker; directory contents alone do not distinguish its old and new contract incarnations.",
             "Top-trader fields may be present in daily metrics files but are excluded from project analysis.",
             "Metrics create_time semantics must be checked per file; issues #491 and #558 report changes/re-publications.",
