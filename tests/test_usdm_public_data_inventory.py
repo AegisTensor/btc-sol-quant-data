@@ -100,6 +100,34 @@ class UsdmPublicArchiveInventoryTests(unittest.TestCase):
         self.assertEqual(result["columns_source"], "binance_public_data_readme")
         self.assertEqual(result["median_observed_interval_ms"], 3_600_000)
 
+    def test_partial_listing_never_exposes_first_last_as_exact(self):
+        records = [{
+            "symbol": "BTCUSDT",
+            "dataset": "metrics",
+            "period": "daily",
+            "interval": None,
+            "prefix": "data/futures/um/daily/metrics/BTCUSDT/",
+            "listing_status": "LISTED_PARTIAL",
+            "http_status": 200,
+            "files_count": 4,
+            "first_file": None,
+            "last_file": None,
+            "first_file_observed": "BTCUSDT-metrics-2026-12-01.zip",
+            "last_file_observed": "BTCUSDT-metrics-2026-12-04.zip",
+            "listing_complete": False,
+            "pages": 4,
+        }]
+        checksums = [{
+            "dataset": "metrics",
+            "verification_status": "NO_REPRESENTATIVE_ZIP_LISTED",
+        }]
+        summary = inventory.build_logical_dataset_summaries(records, checksums)[0]
+        listing = summary["listings_by_symbol_and_period"][0]
+        self.assertIsNone(listing["first_file"])
+        self.assertIsNone(listing["last_file"])
+        self.assertFalse(listing["listing_complete"])
+        self.assertEqual(listing["first_file_observed"], "BTCUSDT-metrics-2026-12-01.zip")
+
     def test_checksum_targets_are_one_per_logical_dataset(self):
         groups = inventory.build_checksum_targets([])
         self.assertEqual(len(groups), 14)
