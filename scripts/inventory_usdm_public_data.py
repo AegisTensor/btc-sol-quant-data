@@ -345,6 +345,10 @@ def initial_boundary_states(
     scope_high: int,
 ) -> list[dict[str, Any]]:
     """Create first/last bisection states from observed false/true anchors."""
+    record.setdefault("first_boundary_status", "NOT_SEARCHED")
+    record.setdefault("last_boundary_status", "NOT_SEARCHED")
+    record.setdefault("first_available_date_in_scope", None)
+    record.setdefault("last_available_date_in_scope", None)
     ordered = sorted(anchor_probes, key=lambda item: item[0])
     valid = [(idx, probe) for idx, probe in ordered if probe["http_status"] in (200, 404)]
     positive_positions = [i for i, (_, probe) in enumerate(valid) if probe["exists"]]
