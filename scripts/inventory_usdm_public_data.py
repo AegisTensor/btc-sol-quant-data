@@ -426,35 +426,37 @@ def _find_listing_record(
     return None, None
 
 def build_checksum_targets(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    # Exactly one representative archive per logical dataset. Kline families
+    # are sampled at 1h; 1h/4h/1d prefixes are all inventoried separately.
     groups = [("metrics", None), ("fundingRate", None)]
-    groups.extend((dataset, interval) for dataset in PRICE_DATASETS for interval in INTERVALS)
+    groups.extend((dataset, "1h") for dataset in PRICE_DATASETS)
     targets = []
-    for dataset, interval in groups:
+    for dataset, sample_interval in groups:
         selected = None
         selected_period = None
         selected_symbol = None
         for symbol_info in SAMPLE_SYMBOLS:
             record, period = _find_listing_record(
-                records, symbol_info["symbol"], dataset, interval, "daily"
+                records, symbol_info["symbol"], dataset, sample_interval, "daily"
             )
             if record is not None:
                 selected = record
                 selected_period = period
                 selected_symbol = symbol_info["symbol"]
                 break
-        target_name = dataset if interval is None else f"{dataset}:{interval}"
         if selected is None:
             targets.append({
-                "dataset": target_name,
+                "dataset": dataset,
+                "sample_interval": sample_interval,
                 "verification_status": "NO_REPRESENTATIVE_ZIP_LISTED",
             })
             continue
-        # The single most recent daily/monthly ZIP is the representative sample.
         filename = sorted(selected["files"])[-1]
         object_key = selected["prefix"] + filename
         verification = verify_one_archive(object_key, dataset)
         targets.append({
-            "dataset": target_name,
+            "dataset": dataset,
+            "sample_interval": sample_interval,
             "symbol": selected_symbol,
             "period": selected_period,
             "sample_file": filename,
@@ -468,15 +470,13 @@ def build_logical_dataset_summaries(
 ) -> list[dict[str, Any]]:
     summaries: list[dict[str, Any]] = []
     for checksum in checksums:
-        dataset_key = checksum.get("dataset", "")
-        if ":" in dataset_key:
-            dataset, interval = dataset_key.split(":", 1)
-        else:
-            dataset, interval = dataset_key, None
+        dataset = checksum.get("dataset", "")
+        sample_interval = checksum.get("sample_interval")
         listings = [
             {
                 "symbol": record["symbol"],
                 "period": record["period"],
+                "interval": record["interval"],
                 "prefix": record["prefix"],
                 "listing_status": record["listing_status"],
                 "http_status": record["http_status"],
@@ -489,13 +489,13 @@ def build_logical_dataset_summaries(
                 "pages": record["pages"],
             }
             for record in records
-            if record["dataset"] == dataset and record["interval"] == interval
+            if record["dataset"] == dataset
         ]
         inspection = checksum.get("sample_inspection", {})
         summaries.append({
             "dataset": dataset,
-            "interval": interval,
-            "listings_by_symbol_and_period": listings,
+            "sample_interval": sample_interval,
+            "listings_by_symbol_period_and_interval": listings,
             "sample_symbol": checksum.get("symbol"),
             "sample_period": checksum.get("period"),
             "sample_file": checksum.get("sample_file"),
@@ -664,6 +664,7 @@ def run_inventory() -> dict[str, Any]:
             "max_archive_download_bytes": MAX_ARCHIVE_BYTES,
             "max_checksum_download_bytes": MAX_CHECKSUM_BYTES,
             "historical_bulk_download": False,
+            "logical_dataset_count": 6,
             "representative_checksum_checks_per_logical_dataset": 1,
         },
         "sample_symbols": SAMPLE_SYMBOLS,
