@@ -1,7 +1,7 @@
 # Especificación propuesta — Fase 1: datos de derivados USDⓈ-M
 
 **Estado:** Plan B batch activado tras el diagnóstico manual de conectividad; el inventario del archivo público queda autorizado en un segundo workflow manual.  
-**Verificación documental:** 2026-12-17 UTC (16/12/2026, hora de Argentina).  
+**Verificación documental:** 2026-12-18 UTC (18/12/2026, hora de Argentina).  
 **Alcance:** evaluar y catalogar archivos históricos públicos oficiales de Binance USDⓈ-M Futures. No define señales, estrategias, costes de ejecución, parámetros de riesgo, tamaños de posición ni apalancamiento.
 
 > **Límite vigente:** además del diagnóstico manual ya ejecutado, solo está autorizado el workflow `.github/workflows/inventory-usdm-public-data.yml`, exclusivamente `workflow_dispatch`, para inventariar prefijos y comprobar un archivo representativo por dataset lógico. No está autorizada la ingesta histórica completa, un colector, polling continuo, scanner, backtester, runner propio, almacenamiento externo ni ningún otro trabajo de Fase 1. Este PR no ejecuta ninguno de los workflows.
@@ -416,7 +416,7 @@ Después del inventario, las decisiones todavía abiertas serán:
 5. Solo después, si tiene sentido presentar una propuesta aparte de colector en vivo en ubicación permitida. Requiere aprobación expresa y todas las mitigaciones de la sección 2.4.
 6. La elección de almacenamiento externo, cadencias y filtros permanece pendiente de medir volumen/cobertura; este PR no configura storage ni cambia dichos parámetros.
 
-## 11. Fuentes oficiales consultadas (17/12/2026 UTC)
+## 11. Fuentes oficiales consultadas (18/12/2026 UTC)
 
 1. [Binance USDⓈ-M Futures — General API Information](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info) — host REST fapi.binance.com, timestamps y códigos HTTP.
 2. [Binance USDⓈ-M Futures — Market Data REST API](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api) — endpoint de hora, exchangeInfo, klines, mark/index/premium, funding, OI, basis, ratios, ticker, depth, ADL risk y límites específicos.
@@ -438,7 +438,7 @@ Después del inventario, las decisiones todavía abiertas serán:
 16. [Binance Public Data — Issue #495](https://github.com/binance/binance-public-data/issues/495) — observación de rutas mensuales fundingRate y comprobación de sidecars CHECKSUM por el autor; no confirma publicación diaria ni un schema formal.
 17. [Binance Public Data — Issue #511](https://github.com/binance/binance-public-data/issues/511) — respuesta de un colaborador: el hostname S3 regional no es un endpoint soportado; se debe utilizar data.binance.vision y seguir los términos de automatización.
 18. [Binance — anuncio de perpetuos USDⓈ-M de diciembre 2026](https://www.binance.com/en/support/announcement/detail/13229760a8d2412eb063f6005c3229f8) — lanzamiento de DAMDUSDT el 2026-12-08, utilizado como ejemplo de contrato reciente.
-19. [Binance USDⓈ-M Futures — Market Data REST API](https://developers.binance.me/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data) — estructuras posicionales de 12 campos para klines, mark-price, index-price y premium-index klines. La documentación REST describe la respuesta API; el archivo se verificará de forma independiente.
+19. [Binance USDⓈ-M Futures — Market Data REST API](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data) — estructuras posicionales de 12 campos para klines, mark-price, index-price y premium-index klines. La documentación REST describe la respuesta API; el archivo se verificará de forma independiente.
 20. [Diagnóstico de conectividad USD-M, run #1](https://github.com/AegisTensor/btc-sol-quant-data/actions/runs/49943288083) — evidencia runtime observada el 2026-12-17 UTC desde runner GitHub-hosted us-west-2; HTTP 451 para fapi y HTTP 200 en data.binance.vision.
 
 
