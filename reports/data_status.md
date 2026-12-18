@@ -1,7 +1,7 @@
 # Estado de datos BTC/ETH/SOL/XRP
 
-- Generado UTC: 2026-12-18T15:48:09.025212+00:00
-- Hora Binance UTC: 2026-12-18T15:48:08.963000+00:00
+- Generado UTC: 2026-12-18T16:47:59.920006+00:00
+- Hora Binance UTC: 2026-12-18T16:47:59.851000+00:00
 - Fuente: https://data-api.binance.vision
 - Mercado: Binance Spot
 - API Key: no utilizada
@@ -9,17 +9,17 @@
 
 | Dataset | Velas | Último cierre UTC | Frescura | Huecos | Huecos por halt | Huecos sin explicar | Recuperadas | OHLC inválidas | Cierres acortados por halt | Cierres anómalos sin explicar | Estado |
 |---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| BTCUSDT_1h | 34742 | 2026-12-18T14:59:59.999000+00:00 | CURRENT | 1 | 1 | 0 | 0 | 0 | 1 | 0 | KNOWN_MARKET_HALT |
-| BTCUSDT_4h | 8685 | 2026-12-18T11:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
+| BTCUSDT_1h | 34743 | 2026-12-18T15:59:59.999000+00:00 | CURRENT | 1 | 1 | 0 | 0 | 0 | 1 | 0 | KNOWN_MARKET_HALT |
+| BTCUSDT_4h | 8686 | 2026-12-18T15:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
 | BTCUSDT_1d | 1447 | 2026-12-17T23:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
-| ETHUSDT_1h | 34742 | 2026-12-18T14:59:59.999000+00:00 | CURRENT | 1 | 1 | 0 | 0 | 0 | 1 | 0 | KNOWN_MARKET_HALT |
-| ETHUSDT_4h | 8685 | 2026-12-18T11:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
+| ETHUSDT_1h | 34743 | 2026-12-18T15:59:59.999000+00:00 | CURRENT | 1 | 1 | 0 | 0 | 0 | 1 | 0 | KNOWN_MARKET_HALT |
+| ETHUSDT_4h | 8686 | 2026-12-18T15:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
 | ETHUSDT_1d | 1447 | 2026-12-17T23:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
-| SOLUSDT_1h | 34742 | 2026-12-18T14:59:59.999000+00:00 | CURRENT | 1 | 1 | 0 | 0 | 0 | 1 | 0 | KNOWN_MARKET_HALT |
-| SOLUSDT_4h | 8685 | 2026-12-18T11:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
+| SOLUSDT_1h | 34743 | 2026-12-18T15:59:59.999000+00:00 | CURRENT | 1 | 1 | 0 | 0 | 0 | 1 | 0 | KNOWN_MARKET_HALT |
+| SOLUSDT_4h | 8686 | 2026-12-18T15:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
 | SOLUSDT_1d | 1447 | 2026-12-17T23:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
-| XRPUSDT_1h | 34742 | 2026-12-18T14:59:59.999000+00:00 | CURRENT | 1 | 1 | 0 | 0 | 0 | 1 | 0 | KNOWN_MARKET_HALT |
-| XRPUSDT_4h | 8685 | 2026-12-18T11:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
+| XRPUSDT_1h | 34743 | 2026-12-18T15:59:59.999000+00:00 | CURRENT | 1 | 1 | 0 | 0 | 0 | 1 | 0 | KNOWN_MARKET_HALT |
+| XRPUSDT_4h | 8686 | 2026-12-18T15:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
 | XRPUSDT_1d | 1447 | 2026-12-17T23:59:59.999000+00:00 | CURRENT | 0 | 0 | 0 | 0 | 0 | 0 | 0 | HEALTHY |
 
 ## Interrupciones de mercado conocidas
