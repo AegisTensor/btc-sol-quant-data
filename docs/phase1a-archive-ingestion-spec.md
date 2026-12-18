@@ -25,10 +25,10 @@
 
 | Dataset lógico | Periodicidad histórica | Intervalos | Ruta base del archivo | Uso |
 |---|---|---|---|---|
-| Klines de contrato | Mensual para meses completos; diario para el mes UTC en curso | 1h, 4h, 1d | `data/futures/um/{monthly\|daily}/klines/{SYMBOL}/{INTERVAL}/{SYMBOL}-{INTERVAL}-{YYYY-MM[ -DD]}.zip` | OHLCV de contratos |
-| Mark price klines | Mensual para meses completos; diario para mes en curso | 1h, 4h, 1d | `.../{monthly\|daily}/markPriceKlines/{SYMBOL}/{INTERVAL}/...` | OHLCV del precio de marca |
-| Index price klines | Mensual para meses completos; diario para mes en curso | 1h, 4h, 1d | `.../{monthly\|daily}/indexPriceKlines/{SYMBOL}/{INTERVAL}/...` | OHLCV del índice |
-| Premium index klines | Mensual para meses completos; diario para mes en curso | 1h, 4h, 1d | `.../{monthly\|daily}/premiumIndexKlines/{SYMBOL}/{INTERVAL}/...` | OHLCV de premium index |
+| Klines de contrato | Mensual para meses completos; diario para el mes UTC en curso | **1h descargado**; 4h/1d derivados | `data/futures/um/{monthly\\|daily}/klines/{SYMBOL}/1h/{SYMBOL}-1h-{YYYY-MM[ -DD]}.zip` | OHLCV de contratos; 4h/1d derivados |
+| Mark price klines | Mensual para meses completos; diario para mes en curso | **1h descargado**; 4h/1d derivados | `.../{monthly\\|daily}/markPriceKlines/{SYMBOL}/1h/...` | OHLCV mark; 4h/1d derivados |
+| Index price klines | Mensual para meses completos; diario para mes en curso | **1h descargado**; 4h/1d derivados | `.../{monthly\\|daily}/indexPriceKlines/{SYMBOL}/1h/...` | OHLCV index; 4h/1d derivados |
+| Premium index klines | Mensual para meses completos; diario para mes en curso | **1h descargado**; 4h/1d derivados | `.../{monthly\\|daily}/premiumIndexKlines/{SYMBOL}/1h/...` | OHLCV premium; 4h/1d derivados |
 | Metrics | Diario, incluido el mes en curso | Snapshot observado de 5 minutos | `data/futures/um/daily/metrics/{SYMBOL}/{SYMBOL}-metrics-{YYYY-MM-DD}.zip` | OI, ratios y taker ratios disponibles en el CSV |
 | Funding rate | Mensual para meses completos; confirmar disponibilidad por sidecar | Evento de funding | `data/futures/um/monthly/fundingRate/{SYMBOL}/{SYMBOL}-fundingRate-{YYYY-MM}.zip` | Tasa y timestamp de funding |
 
@@ -44,42 +44,54 @@ Los nombres anteriores son plantillas; el constructor de rutas debe probarse con
 
 ### 2.2 Estimación de peticiones para el backfill
 
-El inventario no resolvió los límites de 68/70 series. No existe todavía una fecha inicial/final demostrada para todas las series. Para presupuestar se usa **solo como escenario aritmético** la ventana de búsqueda del inventario, 2020-01-01 a 2026-12-17 inclusive. No afirma que los cuatro contratos tengan datos desde 2020.
+El inventario dejó 68/70 extremos sin resolver. No hay fechas iniciales/finales exactas para todas las familias. El cálculo es un **presupuesto de planificación**, no una declaración de cobertura ni garantía de que cada objeto exista.
 
-Ventana de referencia:
-- 83 meses completos: 2020-01 a 2026-11.
-- 17 días cerrados del mes actual: 2026-12-01 a 2026-12-17.
-- 2.543 días calendario para metrics: 2020-01-01 a 2026-12-17.
+**Precios y funding (supuesto de calendario):**
+- 83 meses completos: enero de 2020 a noviembre de 2026.
+- 17 días cerrados del mes en curso: 1–17 de diciembre de 2026.
+- Se supone, solo para dimensionar, que las cuatro familias de precio y funding están disponibles para los cuatro símbolos durante esa ventana. El inventario no demostró esa continuidad ni todos esos límites.
+
+**Metrics: fechas de inicio parciales informadas por el inventario**, hasta 2026-12-17 inclusive:
+- BTCUSDT: inicio posible entre 2020-06-07 y 2020-11-13: 2.385–2.226 días calendario.
+- ETHUSDT y SOLUSDT: inicio posible entre 2021-09-27 y 2022-08-11: 1.908–1.590 días por símbolo.
+- XRPUSDT: sin fecha/dato de inicio observado; se cuentan **cero ZIPs confirmados** en la estimación base, no como afirmación de inexistencia histórica. Debe volver a explorarse.
 
 | Grupo | Cálculo | ZIPs estimados |
 |---|---:|---:|
-| Klines + mark + index + premium, mensual, 3 intervalos | 4 símbolos × 4 datasets × 3 intervalos × 83 meses | 3.984 |
-| Klines + mark + index + premium, diario en diciembre | 4 × 4 × 3 × 17 días | 816 |
-| Metrics, diario | 4 símbolos × 2.543 días | 10.172 |
+| Klines + mark + index + premium 1h, mensual | 4 símbolos × 4 familias × 83 meses | 1.328 |
+| Las mismas cuatro familias 1h, diario en diciembre | 4 × 4 × 17 días | 272 |
+| Metrics BTC, diario | 2.226–2.385 días | 2.226–2.385 |
+| Metrics ETH + SOL, diario | 2 símbolos × 1.590–1.908 días | 3.180–3.816 |
+| Metrics XRP, diario | Sin fecha observada; excluido hasta nuevas probes | 0 confirmados |
 | Funding, mensual | 4 símbolos × 83 meses | 332 |
-| **Total de objetos ZIP** | | **15.304** |
+| Muestras directas de validación 4h/1d | 4 símbolos × 4 familias × 2 intervalos × 1 mes | 32 |
+| **Total de ZIPs** | | **7.370–8.165** |
 
-Cada objeto requiere como mínimo:
-- 1 GET del sidecar `.CHECKSUM`.
-- 1 GET del ZIP, después de validar el sidecar.
+Cada objeto requiere un GET del sidecar `.CHECKSUM` y otro GET del ZIP. El escenario base queda en **14.740–16.330 peticiones HTTP**, incluidas las 32 muestras 4h/1d. No incluye probes extra de límites 1h, continuidad, reintentos, mensualidades ausentes ni nuevas fechas descubiertas para XRP metrics. Cada salto de redirección también cuenta.
 
-Por tanto, el escenario de referencia supone **15.304 GET de checksum + 15.304 GET de ZIP = 30.608 peticiones HTTP**. Los seis ZIPs de inspección ya están incluidos en ese conteo si se eligen entre los objetos del backfill; no deben descargarse por duplicado. No incluye reintentos, descubrimiento de límites, verificaciones de continuidad ni objetos diarios de fallback si algún mensual no existe. El número real se recalculará con los límites observados y las fechas de disponibilidad efectivas.
+**Cautelas:**
+- Los rangos metrics son ventanas posibles del inventario parcial, no límites cerrados. El cálculo supone un archivo diario por fecha, todavía por verificar.
+- Los 332 ZIPs funding y los 1.600 ZIPs de precio son supuestos; 6/6 checksums de muestra no prueban todos los meses ni símbolos.
+- Recalcular el plan con límites reales antes de iniciar el backfill. Los 404 se conservan como ausencias observadas.
 
-Fórmula reproducible para otra ventana:
-`N_objetos = 4 × [12 × M_precio + 12 × D_mes_actual + D_metrics + M_funding]`
-donde `M_precio` cuenta meses completos para cada una de las 12 series de precio por símbolo, `D_mes_actual` son días publicados del mes en curso, `D_metrics` son días publicados en el rango, y `M_funding` son meses con funding disponible. Peticiones base = `2 × N_objetos`. Sumar aparte probes de límites/continuidad y reintentos permitidos.
+Fórmula:
+`N_objetos = 4 × 4 × (M_precio_1h + D_precio_1h) + D_metrics_BTC + D_metrics_ETH + D_metrics_SOL + D_metrics_XRP + 4 × M_funding + N_muestras_4h_1d`
+donde `M_precio_1h=83`, `D_precio_1h=17`, `D_metrics_XRP=0` solo para el dato observado (no cobertura demostrada), `M_funding=83` supuesto y `N_muestras_4h_1d=32`. Peticiones base = `2 × N_objetos`. Sumar probes, redirecciones y reintentos.
 
 ### 2.3 Reparto en ejecuciones
 
-El límite vigente del inventario es 400 solicitudes HTTP totales, incluyendo saltos de redirección, pausa mínima de 1 segundo, timeout por solicitud de 10 segundos y deadline total de 10 minutos. La ingesta no debe elevar esos límites.
+Los límites del inventario (400 solicitudes y 10 minutos) eran topes conservadores para una inspección exploratoria, no una cuota ni un límite publicado por Binance. Para la ingesta se propone ampliar **solo el presupuesto acumulado y el deadline por ejecución**, manteniendo la misma cadencia hacia Binance:
+- Máximo propuesto: **4.500 peticiones HTTP por ejecución**, incluidos los saltos de redirección.
+- Deadline por ejecución: **90 minutos**. Ventana operativa esperada: 60–75 minutos de solicitudes, dejando hasta 15 minutos para transferencias, validación, checkpoint y push.
+- Pausa mínima entre inicios de solicitudes: **1 segundo**, secuencial, sin concurrencia HTTP. Timeout individual: 10 segundos. ZIP máximo: 20 MiB. Host, HTTPS, User-Agent y política de redirecciones no cambian.
+- A 1 petición/segundo, 3.600 peticiones consumen unos 60 minutos y 4.500 unas 75. Si transferencias o procesamiento se alargan, el job se detiene antes y guarda checkpoint.
+- El presupuesto base de 14.740–16.330 peticiones requiere aproximadamente **4 ejecuciones** al techo de 4.500, antes de probes extra, 404, redirecciones y reintentos.
 
-- Presupuesto por ejecución: máximo 400 solicitudes; planificar **hasta 180 objetos ZIP por ejecución** (360 GET: checksum + ZIP), dejando 40 solicitudes para probes, manifiesto/controles y margen. Si hay redirecciones, cada salto cuenta y reduce el número de objetos admisible.
-- Una ejecución debe ser reanudable e idempotente. Consultar el manifiesto para saltar solo objetos ya descargados y verificados con el mismo SHA-256; nunca confiar únicamente en la existencia del archivo local.
-- Orden recomendado: por símbolo y dataset, cronológicamente; completar primero 1h de klines y sus datasets paralelos, después 4h/1d, metrics y funding. La prioridad operativa final debe quedar congelada en el plan de ejecución.
-- Guardar cursor/checkpoint por clave de objeto, estado, número de intentos, status HTTP, timestamp y razón. No volver a pedir objetos VERIFIED salvo auditoría explícita.
-- Una ejecución se detiene antes del límite si el deadline restante no permite terminar una descarga/verificación; registrar el trabajo pendiente y no marcar el lote como completo.
-- A 1 GET/segundo, 400 GET ocupan al menos 6 min 40 s, sin contar tiempo de transferencia/procesamiento. El deadline de 10 min deja poco margen; por eso 360 GET por lote es un techo de planificación, no un objetivo obligatorio.
-- El backfill completo del escenario de referencia necesita al menos `ceil(30.608 / 360) = 85` ejecuciones, más las ejecuciones adicionales por descubrimiento, faltantes, reintentos o archivos grandes. El reparto exacto se calcula con el inventario final, no se fija por anticipado.
+Esto no aumenta la carga instantánea ni la tasa de solicitudes a Binance: se conserva una petición secuencial cada segundo, sin paralelismo ni ráfagas. Se alarga el tiempo durante el cual se mantiene esa misma cadencia y se eleva el contador local por ejecución; el tope 400/10 min era una restricción del inventario, no una protección de tasa impuesta por Binance. Ante 429, 5xx sostenido, timeout o instrucción del host, frenar y revisar; nunca acelerar.
+
+- Reanudar desde el checkpoint persistido y omitir solo objetos con sidecar y ZIP verificados, CSV validado y SHA-256 registrado.
+- Orden recomendado: búsqueda de límites 1h; backfill 1h por símbolo/familia; muestras 4h/1d; metrics; funding.
+- Los commits/checkpoints se rigen por `6.4; el cursor no avanza antes de completar descarga, checksum y validación.
 
 ## 3. Descubrimiento de límites y continuidad
 
