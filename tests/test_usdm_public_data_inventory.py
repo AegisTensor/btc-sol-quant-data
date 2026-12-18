@@ -85,6 +85,24 @@ class UsdmPublicArchiveInventoryTests(unittest.TestCase):
         self.assertEqual(result["columns"][0], "create_time")
         self.assertEqual(result["median_observed_interval_ms"], 300_000)
 
+    def test_funding_sample_detects_calc_time_header_without_inventing_schema(self):
+        payload = (
+            "calc_time,symbol,funding_rate\n"
+            "2026-06-01 00:00:00,BTCUSDT,0.0001\n"
+            "2026-06-01 08:00:00,BTCUSDT,0.0002\n"
+            "2026-06-01 16:00:00,BTCUSDT,0.0003\n"
+        )
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("BTCUSDT-fundingRate-2026-06.zip", payload)
+        result = inventory.inspect_csv_sample(buffer.getvalue(), "fundingRate")
+        self.assertEqual(result["inspection_status"], "OK")
+        self.assertTrue(result["header_present"])
+        self.assertEqual(result["columns"], ["calc_time", "symbol", "funding_rate"])
+        self.assertEqual(result["columns_source"], "observed_csv_header")
+        self.assertEqual(result["timestamp_column"], "calc_time")
+        self.assertEqual(result["median_observed_interval_ms"], 8 * 60 * 60 * 1000)
+
     def test_headerless_kline_sample_uses_documented_positional_schema(self):
         payload = (
             "1499040000000,0.016,0.8,0.015,0.0157,100,1499043599999,1000,10,20,30,0\n"
