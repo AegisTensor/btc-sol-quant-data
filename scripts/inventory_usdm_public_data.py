@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Read-only, bounded inventory of Binance's public USD-M archive listing.
+"""Bounded, read-only inventory of official Binance USD-M archive objects.
 
-The script uses the official data.binance.vision website UI for prefix listings.
-It does not call the undocumented/unsupported regional S3 listing hostname
-or any Futures REST API. It downloads at most one representative ZIP
-per logical dataset solely to verify one published SHA-256 checksum and inspect
-a small CSV sample.
+Uses only the Python standard library. It probes direct archive .CHECKSUM
+sidecars on data.binance.vision; it never lists directories or uses a browser.
 """
 from __future__ import annotations
 
@@ -17,30 +14,31 @@ import re
 import statistics
 import time
 import zipfile
-from datetime import datetime, timezone
-from pathlib import PurePosixPath
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote, urljoin, urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
-from pathlib import Path
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urljoin, urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 BASE_URL = "https://data.binance.vision/"
 OUTPUT_PATH = Path("diagnostics/usdm-public-data-inventory.json")
 USER_AGENT = "QuantLab-USD-M-public-data-inventory/1.0"
-LIST_DELAY_SECONDS = 1.5
-MAX_PAGES_PER_PREFIX = 4
-MAX_TOTAL_PAGES = 180
-MAX_TOTAL_RUNTIME_SECONDS = 5 * 60
-MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
-MAX_CHECKSUM_BYTES = 32 * 1024
-MAX_SAMPLE_ROWS = 3000
-NAVIGATION_TIMEOUT_MS = 12_000
+
+MAX_REQUESTS = 400
+MIN_REQUEST_INTERVAL_SECONDS = 1.0
+MAX_TOTAL_RUNTIME_SECONDS = 10 * 60
 HTTP_TIMEOUT_SECONDS = 10
-LISTING_RENDER_WAIT_MS = 1000
+MAX_REDIRECTS = 3
+MAX_CHECKSUM_BYTES = 4096
+MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
+MAX_CSV_SAMPLE_BYTES = 2 * 1024 * 1024
+MAX_SAMPLE_ROWS = 1000
+ARCHIVE_SEARCH_START = date(2020, 1, 1)
 
 SAMPLE_SYMBOLS = [
     {"symbol": "BTCUSDT", "role": "benchmark"},
+    {"symbol": "ETHUSDT", "role": "large_cap_sample"},
     {"symbol": "SOLUSDT", "role": "liquid_alt_sample"},
     {"symbol": "DAMDUSDT", "role": "recent_contract_announced_2026-12-08"},
     {
@@ -48,8 +46,8 @@ SAMPLE_SYMBOLS = [
         "role": "ticker_reuse_delisted_incarnation_sample",
         "warning": (
             "LITUSDT was used by a retired Litentry contract and later reused "
-            "for a different Lighter contract; the archive path alone does "
-            "not identify the contract incarnation."
+            "for a different contract; archive paths alone do not identify "
+            "the contract incarnation."
         ),
     },
 ]
@@ -61,120 +59,356 @@ PRICE_DATASETS = (
     "premiumIndexKlines",
 )
 INTERVALS = ("1h", "4h", "1d")
-
-METRICS_COLUMNS = [
-    "create_time",
-    "symbol",
-    "sum_open_interest",
-    "sum_open_interest_value",
-    "count_toptrader_long_short_ratio",
-    "sum_toptrader_long_short_ratio",
-    "count_long_short_ratio",
-    "sum_taker_long_short_vol_ratio",
-]
-
+SAMPLE_FAMILIES = (
+    ("metrics", None),
+    ("fundingRate", None),
+    ("klines", "1h"),
+    ("markPriceKlines", "1h"),
+    ("indexPriceKlines", "1h"),
+    ("premiumIndexKlines", "1h"),
+)
 KLINE_COLUMNS = [
-    "open_time",
-    "open",
-    "high",
-    "low",
-    "close",
-    "volume",
-    "close_time",
-    "quote_asset_volume",
-    "number_of_trades",
-    "taker_buy_base_asset_volume",
-    "taker_buy_quote_asset_volume",
-    "ignore",
+    "open_time", "open", "high", "low", "close", "volume", "close_time",
+    "quote_asset_volume", "number_of_trades", "taker_buy_base_asset_volume",
+    "taker_buy_quote_asset_volume", "ignore",
 ]
 
-# USD-M mark/index/premium kline REST responses are 12-position arrays.
-# Binance documents most non-price fields as Ignore. Names are positional and
-# do not imply that the archive CSV itself contains a header row.
-AUX_KLINE_COLUMNS = [
-    "open_time",
-    "open",
-    "high",
-    "low",
-    "close",
-    "ignore_5",
-    "close_time",
-    "ignore_7",
-    "ignore_8",
-    "ignore_9",
-    "ignore_10",
-    "ignore_11",
-]
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
-def listing_url(prefix: str) -> str:
-    normalized = prefix.lstrip("/")
-    return BASE_URL + "?prefix=" + quote(normalized, safe="/")
 
-def build_prefix_specs() -> list[dict[str, Any]]:
+def is_official_url(url: str) -> bool:
+    parsed = urlparse(url)
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == "data.binance.vision"
+        and parsed.port in (None, 443)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+class NoRedirectHandler(HTTPRedirectHandler):
+    """Expose redirects so every HTTP hop can be counted and rate-limited."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class RequestBudget:
+    def __init__(
+        self,
+        max_requests: int = MAX_REQUESTS,
+        min_interval: float = MIN_REQUEST_INTERVAL_SECONDS,
+        max_runtime: float = MAX_TOTAL_RUNTIME_SECONDS,
+        clock=time.monotonic,
+        sleeper=time.sleep,
+    ):
+        self.max_requests = max_requests
+        self.min_interval = min_interval
+        self.max_runtime = max_runtime
+        self.clock = clock
+        self.sleeper = sleeper
+        self.started = clock()
+        self.last_request_at: float | None = None
+        self.request_count = 0
+        self.stop_reason: str | None = None
+
+    def remaining_seconds(self) -> float:
+        return max(0.0, self.max_runtime - (self.clock() - self.started))
+
+    def acquire(self) -> bool:
+        if self.request_count >= self.max_requests:
+            self.stop_reason = "MAX_REQUESTS_REACHED"
+            return False
+        remaining = self.remaining_seconds()
+        if remaining <= 0:
+            self.stop_reason = "MAX_TOTAL_RUNTIME_REACHED"
+            return False
+        if self.last_request_at is not None:
+            wait_seconds = self.min_interval - (self.clock() - self.last_request_at)
+            if wait_seconds > 0:
+                if wait_seconds >= remaining:
+                    self.sleeper(remaining)
+                    self.stop_reason = "MAX_TOTAL_RUNTIME_REACHED"
+                    return False
+                self.sleeper(wait_seconds)
+        if self.remaining_seconds() <= 0:
+            self.stop_reason = "MAX_TOTAL_RUNTIME_REACHED"
+            return False
+        self.request_count += 1
+        self.last_request_at = self.clock()
+        return True
+
+
+class OfficialArchiveClient:
+    """GET-only client with strict host, redirect, rate and request limits."""
+
+    def __init__(self, budget: RequestBudget | None = None):
+        self.budget = budget or RequestBudget()
+        self.opener = build_opener(NoRedirectHandler())
+        self.response_cache: dict[str, dict[str, Any]] = {}
+
+    def get(self, url: str, max_bytes: int) -> dict[str, Any]:
+        if not is_official_url(url):
+            return {
+                "http_status": None, "error": "NON_OFFICIAL_URL_REFUSED",
+                "bytes": 0, "data": None, "final_url": url,
+            }
+        current_url = url
+        for redirect_count in range(MAX_REDIRECTS + 1):
+            if not is_official_url(current_url):
+                return {
+                    "http_status": None,
+                    "error": "REDIRECT_OUTSIDE_OFFICIAL_HOST_REFUSED",
+                    "bytes": 0, "data": None, "final_url": current_url,
+                }
+            if not self.budget.acquire():
+                return {
+                    "http_status": None,
+                    "error": self.budget.stop_reason or "REQUEST_BUDGET_EXHAUSTED",
+                    "bytes": 0, "data": None, "final_url": current_url,
+                }
+            request = Request(
+                current_url,
+                headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
+                method="GET",
+            )
+            timeout = min(HTTP_TIMEOUT_SECONDS, max(0.1, self.budget.remaining_seconds()))
+            try:
+                with self.opener.open(request, timeout=timeout) as response:
+                    payload = response.read(max_bytes + 1)
+                    if len(payload) > max_bytes:
+                        return {
+                            "http_status": response.status, "error": "SIZE_LIMIT_EXCEEDED",
+                            "bytes": len(payload), "data": None, "final_url": current_url,
+                        }
+                    return {
+                        "http_status": response.status, "error": None,
+                        "bytes": len(payload), "data": payload, "final_url": current_url,
+                    }
+            except HTTPError as exc:
+                status = exc.code
+                location = exc.headers.get("Location") if exc.headers else None
+                try:
+                    exc.close()
+                except Exception:
+                    pass
+                if status in {301, 302, 303, 307, 308} and location:
+                    if redirect_count >= MAX_REDIRECTS:
+                        return {
+                            "http_status": status, "error": "MAX_REDIRECTS_REACHED",
+                            "bytes": 0, "data": None, "final_url": current_url,
+                        }
+                    target = urljoin(current_url, location)
+                    if not is_official_url(target):
+                        return {
+                            "http_status": status,
+                            "error": "REDIRECT_OUTSIDE_OFFICIAL_HOST_REFUSED",
+                            "bytes": 0, "data": None, "final_url": target,
+                        }
+                    current_url = target
+                    continue
+                return {
+                    "http_status": status, "error": f"HTTP_{status}",
+                    "bytes": 0, "data": None, "final_url": current_url,
+                }
+            except (URLError, TimeoutError, OSError) as exc:
+                return {
+                    "http_status": None, "error": f"{type(exc).__name__}: {exc}"[:500],
+                    "bytes": 0, "data": None, "final_url": current_url,
+                }
+        return {
+            "http_status": None, "error": "REDIRECT_LOOP",
+            "bytes": 0, "data": None, "final_url": current_url,
+        }
+
+
+def build_series_specs() -> list[dict[str, Any]]:
     specs: list[dict[str, Any]] = []
     for symbol_info in SAMPLE_SYMBOLS:
         symbol = symbol_info["symbol"]
         specs.append({
-            "symbol": symbol,
-            "dataset": "metrics",
-            "period": "daily",
-            "interval": None,
-            "prefix": f"data/futures/um/daily/metrics/{symbol}/",
+            "symbol": symbol, "dataset": "metrics", "period": "daily",
+            "interval": None, "family": "metrics",
         })
-        for period in ("daily", "monthly"):
-            specs.append({
-                "symbol": symbol,
-                "dataset": "fundingRate",
-                "period": period,
-                "interval": None,
-                "prefix": f"data/futures/um/{period}/fundingRate/{symbol}/",
-            })
+        specs.append({
+            "symbol": symbol, "dataset": "fundingRate", "period": "monthly",
+            "interval": None, "family": "fundingRate",
+        })
         for dataset in PRICE_DATASETS:
-            for period in ("daily", "monthly"):
-                for interval in INTERVALS:
-                    specs.append({
-                        "symbol": symbol,
-                        "dataset": dataset,
-                        "period": period,
-                        "interval": interval,
-                        "prefix": (
-                            f"data/futures/um/{period}/{dataset}/{symbol}/{interval}/"
-                        ),
-                    })
+            for interval in INTERVALS:
+                specs.append({
+                    "symbol": symbol, "dataset": dataset, "period": "daily",
+                    "interval": interval, "family": dataset,
+                })
     return specs
 
-def _is_zip_filename(value: str) -> bool:
-    name = unquote(PurePosixPath(urlparse(value).path).name or value).strip()
-    return name.lower().endswith(".zip") and not name.lower().endswith(".zip.checksum")
 
-def extract_listing_links(anchors: list[dict[str, Any]], current_url: str) -> tuple[set[str], str | None]:
-    files: set[str] = set()
-    next_url: str | None = None
-    for anchor in anchors:
-        text = (anchor.get("text") or "").strip()
-        href = (anchor.get("href") or "").strip()
-        rel = (anchor.get("rel") or "").lower()
-        title = (anchor.get("title") or "").lower()
-        absolute = urljoin(current_url, href) if href else ""
-        if href and _is_zip_filename(absolute):
-            path_name = unquote(PurePosixPath(urlparse(absolute).path).name)
-            if path_name.lower().endswith(".zip"):
-                files.add(path_name)
-        elif _is_zip_filename(text):
-            files.add(unquote(PurePosixPath(text).name))
-        label = " ".join((text.lower(), rel, title))
-        if href and urlparse(absolute).hostname == "data.binance.vision" and (
-            "next" in label
-            or rel == "next"
-            or "marker=" in absolute.lower()
-            or "continuation-token=" in absolute.lower()
-        ):
-            if absolute != current_url:
-                next_url = absolute
-    return files, next_url
+def search_range(period: str, today_utc: date | None = None) -> tuple[int, int]:
+    today = today_utc or datetime.now(timezone.utc).date()
+    if period == "monthly":
+        end_month = date(today.year, today.month, 1) - timedelta(days=1)
+        return (
+            ARCHIVE_SEARCH_START.year * 12,
+            end_month.year * 12 + end_month.month - 1,
+        )
+    return ARCHIVE_SEARCH_START.toordinal(), (today - timedelta(days=1)).toordinal()
+
+
+def index_to_date(index: int, period: str = "daily") -> date:
+    if period == "monthly":
+        year, month_zero = divmod(index, 12)
+        return date(year, month_zero + 1, 1)
+    return date.fromordinal(index)
+
+
+def date_label(value: date, period: str) -> str:
+    return value.strftime("%Y-%m" if period == "monthly" else "%Y-%m-%d")
+
+
+def object_key(spec: dict[str, Any], value: date) -> str:
+    symbol = spec["symbol"]
+    dataset = spec["dataset"]
+    period = spec["period"]
+    label = date_label(value, period)
+    if dataset in PRICE_DATASETS:
+        interval = spec["interval"]
+        filename = f"{symbol}-{interval}-{label}.zip"
+        folder = f"data/futures/um/{period}/{dataset}/{symbol}/{interval}"
+    elif dataset == "metrics":
+        filename = f"{symbol}-metrics-{label}.zip"
+        folder = f"data/futures/um/daily/metrics/{symbol}"
+    elif dataset == "fundingRate":
+        filename = f"{symbol}-fundingRate-{label}.zip"
+        folder = f"data/futures/um/monthly/fundingRate/{symbol}"
+    else:
+        raise ValueError(f"Unsupported dataset: {dataset}")
+    return f"{folder}/{filename}"
+
+
+def checksum_url(key: str) -> str:
+    return BASE_URL + quote(key + ".CHECKSUM", safe="/-_.")
+
+
+def archive_url(key: str) -> str:
+    return BASE_URL + quote(key, safe="/-_.")
+
+
+def extract_checksum(content: bytes | str, archive_filename: str) -> str | None:
+    text = content.decode("utf-8", errors="replace") if isinstance(content, bytes) else content
+    matches = re.findall(r"\b([0-9a-fA-F]{64})\b", text)
+    if not matches:
+        return None
+    for line in text.splitlines():
+        if archive_filename in line:
+            match = re.search(r"\b([0-9a-fA-F]{64})\b", line)
+            if match:
+                return match.group(1).lower()
+    return matches[0].lower()
+
+
+def probe_date(
+    spec: dict[str, Any],
+    value: date,
+    client: OfficialArchiveClient,
+) -> dict[str, Any]:
+    key = object_key(spec, value)
+    url = checksum_url(key)
+    if url in client.response_cache:
+        response = client.response_cache[url]
+    else:
+        response = client.get(url, MAX_CHECKSUM_BYTES)
+        client.response_cache[url] = response
+    status = response.get("http_status")
+    exists = status == 200
+    return {
+        "date": date_label(value, spec["period"]),
+        "object_key": key,
+        "checksum_url": url,
+        "http_status": status,
+        "exists": exists,
+        "missing_404": status == 404,
+        "sha256": (
+            extract_checksum(response.get("data") or b"", PurePosixPath(key).name)
+            if exists else None
+        ),
+        "error": response.get("error"),
+    }
+
+
+def initial_boundary_states(
+    record: dict[str, Any],
+    anchor_probes: list[tuple[int, dict[str, Any]]],
+    scope_low: int,
+    scope_high: int,
+) -> list[dict[str, Any]]:
+    """Create first/last bisection states from observed false/true anchors."""
+    ordered = sorted(anchor_probes, key=lambda item: item[0])
+    valid = [(idx, probe) for idx, probe in ordered if probe["http_status"] in (200, 404)]
+    positive_positions = [i for i, (_, probe) in enumerate(valid) if probe["exists"]]
+    states: list[dict[str, Any]] = []
+
+    if not valid or not positive_positions:
+        record["first_boundary_status"] = "NO_EXISTENCE_AT_ANCHOR_DATES"
+        record["last_boundary_status"] = "NO_EXISTENCE_AT_ANCHOR_DATES"
+        return states
+
+    first_pos = positive_positions[0]
+    first_idx, first_probe = valid[first_pos]
+    if first_idx == scope_low:
+        record["first_available_date_in_scope"] = first_probe["date"]
+        record["first_boundary_status"] = "SEARCH_SCOPE_START_PRESENT"
+    elif first_pos > 0:
+        left_idx, _ = valid[first_pos - 1]
+        states.append({
+            "boundary": "first", "left": left_idx, "right": first_idx,
+            "status": "IN_PROGRESS",
+        })
+    else:
+        record["first_boundary_status"] = "NO_FALSE_ANCHOR_BEFORE_PRESENT_DATE"
+
+    last_pos = positive_positions[-1]
+    last_idx, last_probe = valid[last_pos]
+    if last_idx == scope_high:
+        record["last_available_date_in_scope"] = last_probe["date"]
+        record["last_boundary_status"] = "SEARCH_SCOPE_END_PRESENT"
+    elif last_pos < len(valid) - 1:
+        right_idx, _ = valid[last_pos + 1]
+        states.append({
+            "boundary": "last", "left": last_idx, "right": right_idx,
+            "status": "IN_PROGRESS",
+        })
+    else:
+        record["last_boundary_status"] = "NO_FALSE_ANCHOR_AFTER_PRESENT_DATE"
+
+    return states
+
+
+def advance_boundary_state(state: dict[str, Any], exists: bool) -> bool:
+    """Consume one binary-search observation; return True when boundary resolved."""
+    left = state["left"]
+    right = state["right"]
+    if right - left <= 1:
+        state["status"] = "EXACT"
+        return True
+    middle = (left + right) // 2
+    if state["boundary"] == "first":
+        if exists:
+            state["right"] = middle
+        else:
+            state["left"] = middle
+    else:
+        if exists:
+            state["left"] = middle
+        else:
+            state["right"] = middle
+    if state["right"] - state["left"] <= 1:
+        state["status"] = "EXACT"
+        return True
+    return False
+
 
 def _time_to_ms(value: str) -> int | None:
     item = (value or "").strip()
@@ -202,73 +436,20 @@ def _time_to_ms(value: str) -> int | None:
     except ValueError:
         return None
 
+
 def infer_resolution_ms(timestamps: list[str]) -> int | None:
     parsed = sorted({
-        timestamp for value in timestamps
-        if (timestamp := _time_to_ms(value)) is not None
+        value for item in timestamps if (value := _time_to_ms(item)) is not None
     })
     deltas = [right - left for left, right in zip(parsed, parsed[1:]) if right > left]
-    if not deltas:
-        return None
-    return int(statistics.median(deltas))
+    return int(statistics.median(deltas)) if deltas else None
 
-def columns_for_dataset(dataset: str, field_count: int) -> tuple[list[str] | None, str]:
-    if dataset == "metrics":
-        return (METRICS_COLUMNS[:field_count], "issue_211_sample_schema")
-    if dataset == "klines":
-        return (KLINE_COLUMNS[:field_count], "binance_public_data_readme")
-    if dataset in {"markPriceKlines", "indexPriceKlines", "premiumIndexKlines"}:
-        return (AUX_KLINE_COLUMNS[:field_count], "binance_usdm_rest_positional_schema")
-    return (None, "not_formally_documented")
 
-def detect_header(first_row: list[str]) -> bool:
-    normalized = {cell.strip().lower() for cell in first_row}
-    known = {
-        "create_time", "symbol", "fundingtime", "funding_time",
-        "open_time", "opentime", "timestamp", "time", "calc_time", "calctime",
-    }
-    return bool(normalized & known)
-
-def _sample_timestamp_column(
-    rows: list[list[str]], columns: list[str] | None, header_present: bool, dataset: str
-) -> tuple[str | None, list[str]]:
-    if not rows:
-        return None, []
-    start = 1 if header_present else 0
-    body = rows[start:]
-    normalized = [name.lower() for name in columns or []]
-    candidates: list[int] = []
-    for name in (
-        "create_time", "fundingtime", "funding_time", "calc_time",
-        "calctime", "timestamp", "time", "open_time",
-    ):
-        if name in normalized:
-            candidates.append(normalized.index(name))
-    if dataset in PRICE_DATASETS and not header_present:
-        candidates.insert(0, 0)
-    if dataset == "metrics" and not header_present:
-        candidates.insert(0, 0)
-    for candidate in candidates:
-        values = [row[candidate] for row in body if len(row) > candidate]
-        if sum(_time_to_ms(value) is not None for value in values[:100]) >= 2:
-            return (columns[candidate] if columns and candidate < len(columns) else f"column_{candidate}"), values
-    # Funding archives are not formally documented in the repository README.
-    # Only infer a temporal field when sample values actually parse as timestamps.
-    if not header_present and dataset == "fundingRate":
-        width = max((len(row) for row in body), default=0)
-        for candidate in range(width):
-            values = [row[candidate] for row in body if len(row) > candidate]
-            if sum(_time_to_ms(value) is not None for value in values[:100]) >= 2:
-                return f"column_{candidate}", values
-    return None, []
-
-def inspect_csv_sample(
-    zip_bytes: bytes, dataset: str
-) -> dict[str, Any]:
+def inspect_csv_sample(zip_bytes: bytes, dataset: str) -> dict[str, Any]:
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
         members = [
-            name for name in archive.namelist()
-            if not name.endswith("/") and name.lower().endswith((".csv", ".txt"))
+            info for info in archive.infolist()
+            if not info.is_dir() and info.filename.lower().endswith((".csv", ".txt"))
         ]
         if not members:
             return {
@@ -276,8 +457,17 @@ def inspect_csv_sample(
                 "member_names": archive.namelist()[:20],
             }
         member = members[0]
-        payload = archive.read(member)
-    text = payload[:2_000_000].decode("utf-8-sig", errors="replace")
+        if member.file_size > 100 * 1024 * 1024:
+            return {
+                "inspection_status": "UNCOMPRESSED_MEMBER_TOO_LARGE",
+                "member_name": member.filename,
+                "uncompressed_size_bytes": member.file_size,
+            }
+        with archive.open(member, "r") as stream:
+            raw = stream.read(MAX_CSV_SAMPLE_BYTES + 1)
+    sample_truncated = len(raw) > MAX_CSV_SAMPLE_BYTES
+    raw = raw[:MAX_CSV_SAMPLE_BYTES]
+    text = raw.decode("utf-8-sig", errors="replace")
     first_line = next((line for line in text.splitlines() if line.strip()), "")
     try:
         dialect = csv.Sniffer().sniff(first_line, delimiters=",\t;")
@@ -290,35 +480,61 @@ def inspect_csv_sample(
     if not rows:
         return {
             "inspection_status": "EMPTY_CSV",
-            "member_name": member,
-            "columns": None,
+            "member_name": member.filename,
             "column_count": 0,
-            "sample_rows": 0,
+            "sample_rows_examined": 0,
+            "sample_bytes_read": len(raw),
         }
-    header_present = detect_header(rows[0])
+
+    known_headers = {
+        "create_time", "calc_time", "fundingtime", "funding_time",
+        "open_time", "opentime", "timestamp", "time",
+    }
+    header_present = bool({cell.strip().lower() for cell in rows[0]} & known_headers)
     data_rows = rows[1:] if header_present else rows
-    field_count = max((len(row) for row in data_rows), default=len(rows[0]))
     if header_present:
-        columns: list[str] | None = [cell.strip() for cell in rows[0]]
+        columns = [cell.strip() for cell in rows[0]]
         columns_source = "observed_csv_header"
+    elif dataset == "klines" and max(map(len, data_rows), default=0) == 12:
+        columns = KLINE_COLUMNS
+        columns_source = "binance_public_data_readme_positional_schema"
     else:
-        columns, columns_source = columns_for_dataset(dataset, field_count)
-        if columns is None:
-            columns = [f"column_{index}" for index in range(field_count)]
-            columns_source = "positional_unknown"
-    time_column, timestamp_values = _sample_timestamp_column(
-        rows, columns, header_present, dataset
-    )
+        width = max(map(len, data_rows), default=0)
+        columns = [f"column_{i}" for i in range(width)]
+        columns_source = "positional_unconfirmed"
+
+    time_column: str | None = None
+    timestamp_values: list[str] = []
+    lowered_columns = [name.lower() for name in columns]
+    for candidate in (
+        "create_time", "calc_time", "fundingtime", "funding_time",
+        "timestamp", "time", "open_time", "opentime",
+    ):
+        if candidate in lowered_columns:
+            column_index = lowered_columns.index(candidate)
+            timestamp_values = [
+                row[column_index] for row in data_rows if len(row) > column_index
+            ]
+            if sum(_time_to_ms(value) is not None for value in timestamp_values[:100]) >= 2:
+                time_column = columns[column_index]
+                break
+    if time_column is None and dataset in PRICE_DATASETS and data_rows:
+        timestamp_values = [row[0] for row in data_rows if row]
+        if sum(_time_to_ms(value) is not None for value in timestamp_values[:100]) >= 2:
+            time_column = columns[0] if columns else "column_0"
+
     resolution_ms = infer_resolution_ms(timestamp_values)
     return {
         "inspection_status": "OK",
-        "member_name": member,
+        "member_name": member.filename,
         "header_present": header_present,
         "columns": columns,
         "columns_source": columns_source,
-        "column_count": field_count,
-        "sample_rows": len(data_rows),
-        "sample_truncated": len(data_rows) >= MAX_SAMPLE_ROWS,
+        "column_count": len(columns),
+        "sample_rows_examined": len(data_rows),
+        "sample_rows_preview": data_rows[:3],
+        "sample_bytes_read": len(raw),
+        "sample_truncated": sample_truncated or len(data_rows) >= MAX_SAMPLE_ROWS,
         "timestamp_column": time_column,
         "median_observed_interval_ms": resolution_ms,
         "median_observed_interval_seconds": (
@@ -326,393 +542,314 @@ def inspect_csv_sample(
         ),
     }
 
-def extract_checksum(checksum_text: str, archive_filename: str) -> str | None:
-    matches = re.findall(r"\b([0-9a-fA-F]{64})\b", checksum_text)
-    if not matches:
-        return None
-    # Prefer a checksum line explicitly naming the selected ZIP.
-    for line in checksum_text.splitlines():
-        if archive_filename in line:
-            match = re.search(r"\b([0-9a-fA-F]{64})\b", line)
-            if match:
-                return match.group(1).lower()
-    return matches[0].lower()
 
-class OfficialHostRedirectHandler(HTTPRedirectHandler):
-    """Refuse redirects away from the official public data hostname."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urljoin(req.full_url, newurl)
-        if urlparse(target).hostname != "data.binance.vision":
-            raise HTTPError(req.full_url, code, "redirect outside data.binance.vision refused", headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, target)
-
-HTTP_OPENER = build_opener(OfficialHostRedirectHandler())
-
-def fetch_limited(url: str, max_bytes: int) -> tuple[bytes | None, dict[str, Any]]:
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname != "data.binance.vision":
-        return None, {"http_status": None, "error": "NON_OFFICIAL_HOST_REFUSED"}
-    request = Request(url, headers={"User-Agent": USER_AGENT}, method="GET")
-    try:
-        with HTTP_OPENER.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
-            data = response.read(max_bytes + 1)
-            if len(data) > max_bytes:
-                return None, {
-                    "http_status": response.status,
-                    "error": "SIZE_LIMIT_EXCEEDED",
-                    "max_bytes": max_bytes,
-                }
-            return data, {"http_status": response.status, "bytes": len(data), "error": None}
-    except HTTPError as exc:
-        return None, {"http_status": exc.code, "error": f"HTTP_{exc.code}"}
-    except (URLError, TimeoutError, OSError) as exc:
-        return None, {"http_status": None, "error": f"{type(exc).__name__}: {exc}"[:500]}
-
-def verify_one_archive(object_key: str, dataset: str) -> dict[str, Any]:
-    filename = PurePosixPath(object_key).name
-    checksum_url = BASE_URL + quote(object_key + ".CHECKSUM", safe="/-_.")
-    archive_url = BASE_URL + quote(object_key, safe="/-_.")
-    checksum_bytes, checksum_meta = fetch_limited(checksum_url, MAX_CHECKSUM_BYTES)
-    result: dict[str, Any] = {
-        "object_key": object_key,
-        "checksum_url": checksum_url,
-        "archive_url": archive_url,
-        "checksum_sidecar_http_status": checksum_meta.get("http_status"),
-        "archive_http_status": None,
-        "verification_status": "NOT_VERIFIED",
-        "expected_sha256": None,
-        "observed_sha256": None,
-        "archive_size_bytes": None,
-        "error": checksum_meta.get("error"),
-    }
-    if checksum_bytes is None:
-        return result
-    expected = extract_checksum(checksum_bytes.decode("utf-8", errors="replace"), filename)
-    result["expected_sha256"] = expected
-    if expected is None:
-        result["error"] = "CHECKSUM_SIDECAR_HAS_NO_SHA256"
-        return result
-    archive_bytes, archive_meta = fetch_limited(archive_url, MAX_ARCHIVE_BYTES)
-    result["archive_http_status"] = archive_meta.get("http_status")
-    result["archive_size_bytes"] = archive_meta.get("bytes")
-    if archive_bytes is None:
-        result["error"] = archive_meta.get("error")
-        return result
-    observed = hashlib.sha256(archive_bytes).hexdigest()
-    result["observed_sha256"] = observed
-    result["verification_status"] = "VERIFIED" if observed == expected else "MISMATCH"
-    if observed != expected:
-        result["error"] = "SHA256_MISMATCH"
-        return result
-    try:
-        result["sample_inspection"] = inspect_csv_sample(archive_bytes, dataset)
-    except (zipfile.BadZipFile, OSError, csv.Error) as exc:
-        result["sample_inspection"] = {"inspection_status": "INSPECTION_ERROR"}
-        result["error"] = f"{type(exc).__name__}: {exc}"[:500]
-    return result
-
-def _find_listing_record(
-    records: list[dict[str, Any]], symbol: str, dataset: str,
-    interval: str | None = None, preferred_period: str = "daily"
-) -> tuple[dict[str, Any] | None, str | None]:
-    periods = [preferred_period, "monthly" if preferred_period == "daily" else "daily"]
-    for period in periods:
-        for record in records:
-            if (
-                record["symbol"] == symbol
-                and record["dataset"] == dataset
-                and record["period"] == period
-                and record["interval"] == interval
-                and record.get("files")
-            ):
-                return record, period
-    return None, None
-
-def build_checksum_targets(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # Exactly one representative archive per logical dataset. Kline families
-    # are sampled at 1h; 1h/4h/1d prefixes are all inventoried separately.
-    groups = [("metrics", None), ("fundingRate", None)]
-    groups.extend((dataset, "1h") for dataset in PRICE_DATASETS)
-    targets = []
-    for dataset, sample_interval in groups:
-        selected = None
-        selected_period = None
-        selected_symbol = None
-        for symbol_info in SAMPLE_SYMBOLS:
-            record, period = _find_listing_record(
-                records, symbol_info["symbol"], dataset, sample_interval, "daily"
+def sample_checksum_targets(
+    records: list[dict[str, Any]],
+    client: OfficialArchiveClient,
+) -> list[dict[str, Any]]:
+    targets: list[dict[str, Any]] = []
+    for dataset, interval in SAMPLE_FAMILIES:
+        candidates = [
+            record for record in records
+            if record["dataset"] == dataset and record["interval"] == interval
+        ]
+        candidates.sort(
+            key=lambda item: next(
+                (i for i, symbol in enumerate(SAMPLE_SYMBOLS)
+                 if symbol["symbol"] == item["symbol"]),
+                len(SAMPLE_SYMBOLS),
             )
-            if record is not None:
-                selected = record
-                selected_period = period
-                selected_symbol = symbol_info["symbol"]
+        )
+        selected: tuple[dict[str, Any], str] | None = None
+        for record in candidates:
+            possible_dates = []
+            if record.get("last_available_date_in_scope"):
+                possible_dates.append(record["last_available_date_in_scope"])
+            possible_dates.extend(
+                item["date"] for item in record.get("date_probes", [])
+                if item.get("exists")
+            )
+            for label in dict.fromkeys(possible_dates):
+                value = (
+                    datetime.strptime(label, "%Y-%m").date()
+                    if record["period"] == "monthly"
+                    else datetime.strptime(label, "%Y-%m-%d").date()
+                )
+                key = object_key(record, value)
+                cached = client.response_cache.get(checksum_url(key))
+                if cached and cached.get("http_status") == 200:
+                    selected = (record, label)
+                    break
+            if selected:
                 break
+
         if selected is None:
             targets.append({
-                "dataset": dataset,
-                "sample_interval": sample_interval,
-                "verification_status": "NO_REPRESENTATIVE_ZIP_LISTED",
+                "dataset": dataset, "sample_interval": interval,
+                "verification_status": "NO_AVAILABLE_CHECKSUM_SAMPLE",
+                "zip_download_attempted": False,
             })
             continue
-        filename = sorted(selected["files"])[-1]
-        object_key = selected["prefix"] + filename
-        verification = verify_one_archive(object_key, dataset)
-        targets.append({
-            "dataset": dataset,
-            "sample_interval": sample_interval,
-            "symbol": selected_symbol,
-            "period": selected_period,
-            "sample_file": filename,
-            **verification,
-        })
-        time.sleep(1.0)
+
+        record, label = selected
+        value = (
+            datetime.strptime(label, "%Y-%m").date()
+            if record["period"] == "monthly"
+            else datetime.strptime(label, "%Y-%m-%d").date()
+        )
+        key = object_key(record, value)
+        checksum_response = client.response_cache[checksum_url(key)]
+        expected = extract_checksum(
+            checksum_response.get("data") or b"", PurePosixPath(key).name
+        )
+        target: dict[str, Any] = {
+            "dataset": dataset, "sample_interval": interval,
+            "symbol": record["symbol"], "period": record["period"],
+            "sample_date": label, "object_key": key,
+            "checksum_url": checksum_url(key), "archive_url": archive_url(key),
+            "checksum_http_status": checksum_response.get("http_status"),
+            "expected_sha256": expected, "observed_sha256": None,
+            "archive_size_bytes": None, "zip_download_attempted": False,
+            "verification_status": "NOT_VERIFIED", "error": None,
+        }
+        if expected is None:
+            target["error"] = "CHECKSUM_SIDECAR_HAS_NO_SHA256"
+            targets.append(target)
+            continue
+
+        archive_response = client.get(archive_url(key), MAX_ARCHIVE_BYTES)
+        target["zip_download_attempted"] = True
+        target["archive_http_status"] = archive_response.get("http_status")
+        target["archive_size_bytes"] = archive_response.get("bytes")
+        if archive_response.get("data") is None:
+            target["error"] = archive_response.get("error")
+            targets.append(target)
+            continue
+
+        observed = hashlib.sha256(archive_response["data"]).hexdigest()
+        target["observed_sha256"] = observed
+        target["verification_status"] = "VERIFIED" if observed == expected else "MISMATCH"
+        if observed != expected:
+            target["error"] = "SHA256_MISMATCH"
+        else:
+            try:
+                target["sample_inspection"] = inspect_csv_sample(
+                    archive_response["data"], dataset
+                )
+            except (zipfile.BadZipFile, OSError, csv.Error) as exc:
+                target["sample_inspection"] = {"inspection_status": "INSPECTION_ERROR"}
+                target["error"] = f"{type(exc).__name__}: {exc}"[:500]
+        targets.append(target)
     return targets
 
-def build_logical_dataset_summaries(
-    records: list[dict[str, Any]], checksums: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    summaries: list[dict[str, Any]] = []
-    for checksum in checksums:
-        dataset = checksum.get("dataset", "")
-        sample_interval = checksum.get("sample_interval")
-        listings = [
-            {
-                "symbol": record["symbol"],
-                "period": record["period"],
-                "interval": record["interval"],
-                "prefix": record["prefix"],
-                "listing_status": record["listing_status"],
-                "http_status": record["http_status"],
-                "files_count": record["files_count"],
-                "first_file": record["first_file"],
-                "last_file": record["last_file"],
-                "first_file_observed": record["first_file_observed"],
-                "last_file_observed": record["last_file_observed"],
-                "listing_complete": record["listing_complete"],
-                "pages": record["pages"],
-            }
-            for record in records
-            if record["dataset"] == dataset
-        ]
-        inspection = checksum.get("sample_inspection", {})
-        summaries.append({
-            "dataset": dataset,
-            "sample_interval": sample_interval,
-            "listings_by_symbol_period_and_interval": listings,
-            "sample_symbol": checksum.get("symbol"),
-            "sample_period": checksum.get("period"),
-            "sample_file": checksum.get("sample_file"),
-            "columns": inspection.get("columns"),
-            "column_count": inspection.get("column_count"),
-            "columns_source": inspection.get("columns_source"),
-            "timestamp_column": inspection.get("timestamp_column"),
-            "median_observed_interval_ms": inspection.get("median_observed_interval_ms"),
-            "median_observed_interval_seconds": inspection.get("median_observed_interval_seconds"),
-            "checksum_verification_status": checksum.get("verification_status"),
-            "expected_sha256": checksum.get("expected_sha256"),
-            "observed_sha256": checksum.get("observed_sha256"),
-            "archive_size_bytes": checksum.get("archive_size_bytes"),
-            "checksum_error": checksum.get("error"),
-        })
-    return summaries
 
-
-def run_inventory() -> dict[str, Any]:
+def run_inventory(client: OfficialArchiveClient | None = None) -> dict[str, Any]:
     started = utc_now()
+    inventory_client = client or OfficialArchiveClient()
+    today = datetime.now(timezone.utc).date()
     records: list[dict[str, Any]] = []
-    errors: list[str] = []
-    pages_used = 0
-    budget_exhausted = False
-    inventory_clock_started = time.monotonic()
-    from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
+    search_states: list[dict[str, Any]] = []
 
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True)
-        page = browser.new_page()
-        page.set_default_navigation_timeout(NAVIGATION_TIMEOUT_MS)
-        for spec in build_prefix_specs():
-            record = {
-                **spec,
-                "listing_status": "NOT_STARTED",
-                "http_status": None,
-                "pages": 0,
-                "files_count": 0,
-                "first_file": None,
-                "last_file": None,
-                "first_file_observed": None,
-                "last_file_observed": None,
-                "listing_complete": False,
-                "files": [],
-                "error": None,
-            }
-            if pages_used >= MAX_TOTAL_PAGES:
-                record["listing_status"] = "GLOBAL_PAGE_BUDGET_EXHAUSTED"
-                record["error"] = "MAX_TOTAL_PAGES reached"
-                budget_exhausted = True
-                records.append(record)
+    for spec in build_series_specs():
+        low, high = search_range(spec["period"], today)
+        if high < low:
+            high = low
+        middle = (low + high) // 2
+        record: dict[str, Any] = {
+            **spec,
+            "search_scope_start": date_label(index_to_date(low, spec["period"]), spec["period"]),
+            "search_scope_end": date_label(index_to_date(high, spec["period"]), spec["period"]),
+            "anchor_sample_dates": [],
+            "date_probes": [],
+            "missing_dates_404": [],
+            "first_available_date_in_scope": None,
+            "last_available_date_in_scope": None,
+            "first_boundary_status": "NOT_SEARCHED",
+            "last_boundary_status": "NOT_SEARCHED",
+            "boundary_search_complete": False,
+            "continuity_sample_status": "NOT_CHECKED",
+        }
+        anchors: list[tuple[int, dict[str, Any]]] = []
+        for index in dict.fromkeys((low, middle, high)):
+            probe = probe_date(spec, index_to_date(index, spec["period"]), inventory_client)
+            record["date_probes"].append(probe)
+            record["anchor_sample_dates"].append(probe["date"])
+            if probe["missing_404"]:
+                record["missing_dates_404"].append(probe["date"])
+            anchors.append((index, probe))
+
+        if any(item[1]["http_status"] not in (200, 404) for item in anchors):
+            record["continuity_sample_status"] = "ANCHOR_SAMPLE_ERROR"
+        elif any(item[1]["missing_404"] for item in anchors):
+            record["continuity_sample_status"] = "GAP_AT_ANCHOR_SAMPLE"
+        else:
+            record["continuity_sample_status"] = "ANCHOR_SAMPLES_PRESENT"
+
+        states = initial_boundary_states(record, anchors, low, high)
+        for state in states:
+            state["record"] = record
+            state["period"] = spec["period"]
+            search_states.append(state)
+        records.append(record)
+
+    # Round-robin bisection prevents a few long histories from consuming the
+    # entire request budget before every symbol/family has initial evidence.
+    search_request_ceiling = max(0, MAX_REQUESTS - len(SAMPLE_FAMILIES))
+    while search_states and inventory_client.budget.request_count < search_request_ceiling:
+        progressed = False
+        for state in search_states:
+            if state["status"] != "IN_PROGRESS":
                 continue
-            current_url = listing_url(spec["prefix"])
-            seen_urls: set[str] = set()
-            collected: set[str] = set()
-            complete = False
-            try:
-                for page_number in range(MAX_PAGES_PER_PREFIX):
-                    if (
-                        pages_used >= MAX_TOTAL_PAGES
-                        or time.monotonic() - inventory_clock_started >= MAX_TOTAL_RUNTIME_SECONDS
-                    ):
-                        budget_exhausted = True
-                        break
-                    if current_url in seen_urls:
-                        break
-                    seen_urls.add(current_url)
-                    if pages_used:
-                        time.sleep(LIST_DELAY_SECONDS)
-                    response = page.goto(current_url, wait_until="domcontentloaded")
-                    # The public UI hydrates its object table asynchronously.
-                    page.wait_for_timeout(LISTING_RENDER_WAIT_MS)
-                    pages_used += 1
-                    record["pages"] += 1
-                    if response is not None:
-                        record["http_status"] = response.status
-                        if response.status >= 400:
-                            record["listing_status"] = f"HTTP_{response.status}"
-                            break
-                    anchors = page.locator("a").evaluate_all(
-                        "(els) => els.map(a => ({text:(a.innerText || a.textContent || '').trim(), href:a.getAttribute('href'), rel:a.getAttribute('rel'), title:a.getAttribute('title')}))"
+            if inventory_client.budget.request_count >= search_request_ceiling:
+                break
+            left, right = state["left"], state["right"]
+            if right - left <= 1:
+                state["status"] = "EXACT"
+                continue
+            middle = (left + right) // 2
+            record = state["record"]
+            probe = probe_date(
+                record, index_to_date(middle, state["period"]), inventory_client
+            )
+            if not any(item["date"] == probe["date"] for item in record["date_probes"]):
+                record["date_probes"].append(probe)
+                if probe["missing_404"]:
+                    record["missing_dates_404"].append(probe["date"])
+            if probe["http_status"] not in (200, 404):
+                state["status"] = "SEARCH_INTERRUPTED_HTTP_OR_BUDGET_ERROR"
+                continue
+            advance_boundary_state(state, probe["exists"])
+            progressed = True
+            if state["status"] == "EXACT":
+                if state["boundary"] == "first":
+                    record["first_available_date_in_scope"] = date_label(
+                        index_to_date(state["right"], state["period"]), state["period"]
                     )
-                    found, next_url = extract_listing_links(anchors, page.url)
-                    collected.update(found)
-                    if not next_url:
-                        complete = True
-                        break
-                    current_url = next_url
-                record["files"] = sorted(collected)
-                record["files_count"] = len(collected)
-                record["first_file_observed"] = min(collected) if collected else None
-                record["last_file_observed"] = max(collected) if collected else None
-                record["listing_complete"] = complete
-                record["first_file"] = min(collected) if collected and complete else None
-                record["last_file"] = max(collected) if collected and complete else None
-                if record["listing_status"].startswith("HTTP_"):
-                    pass
-                elif collected:
-                    record["listing_status"] = "LISTED" if complete else "LISTED_PARTIAL"
+                    record["first_boundary_status"] = "EXACT"
                 else:
-                    record["listing_status"] = (
-                        "NO_OBJECT_LINKS_OR_LAYOUT_UNRECOGNIZED"
-                        if complete else "LISTING_INCOMPLETE_NO_OBJECT_LINKS"
+                    record["last_available_date_in_scope"] = date_label(
+                        index_to_date(state["left"], state["period"]), state["period"]
                     )
-            except PlaywrightTimeoutError as exc:
-                record["listing_status"] = "TIMEOUT"
-                record["error"] = str(exc)[:500]
-            except Exception as exc:  # Inventory must preserve a partial JSON on website changes.
-                record["listing_status"] = "LISTING_ERROR"
-                record["error"] = f"{type(exc).__name__}: {exc}"[:500]
-                errors.append(record["error"])
-            records.append(record)
-        browser.close()
+                    record["last_boundary_status"] = "EXACT"
+        if not progressed:
+            break
 
-    checksums = build_checksum_targets(records)
+    for state in search_states:
+        if state["status"] == "IN_PROGRESS":
+            state["status"] = (
+                "INCOMPLETE_REQUEST_OR_TIME_BUDGET"
+                if inventory_client.budget.stop_reason
+                or inventory_client.budget.request_count >= search_request_ceiling
+                else "INCOMPLETE"
+            )
+        record = state["record"]
+        if state["boundary"] == "first" and record["first_boundary_status"] == "NOT_SEARCHED":
+            record["first_boundary_status"] = state["status"]
+        elif state["boundary"] == "last" and record["last_boundary_status"] == "NOT_SEARCHED":
+            record["last_boundary_status"] = state["status"]
+
+    for record in records:
+        record["date_probes"].sort(key=lambda item: item["date"])
+        record["missing_dates_404"] = sorted(set(record["missing_dates_404"]))
+        record["boundary_search_complete"] = (
+            record["first_boundary_status"] in {"EXACT", "SEARCH_SCOPE_START_PRESENT"}
+            and record["last_boundary_status"] in {"EXACT", "SEARCH_SCOPE_END_PRESENT"}
+        )
+
+    checksums = sample_checksum_targets(records, inventory_client)
     completed = utc_now()
-    incomplete_listings = sum(not item["listing_complete"] for item in records)
-    unresolved_statuses = {
-        "NO_OBJECT_LINKS_OR_LAYOUT_UNRECOGNIZED",
-        "LISTING_INCOMPLETE_NO_OBJECT_LINKS",
-        "TIMEOUT",
-        "LISTING_ERROR",
-        "GLOBAL_PAGE_BUDGET_EXHAUSTED",
-    }
-    unresolved_listings = sum(
-        item["listing_status"] in unresolved_statuses
-        or item["listing_status"].startswith("HTTP_")
-        for item in records
+    unresolved_boundaries = sum(not record["boundary_search_complete"] for record in records)
+    continuity_gaps = sum(
+        record["continuity_sample_status"] in {"GAP_AT_ANCHOR_SAMPLE", "ANCHOR_SAMPLE_ERROR"}
+        for record in records
     )
-    checksum_failures = sum(
-        item.get("verification_status") not in {"VERIFIED", "NO_REPRESENTATIVE_ZIP_LISTED"}
-        for item in checksums
+    checksum_failures = sum(item["verification_status"] != "VERIFIED" for item in checksums)
+    budget_reached = (
+        inventory_client.budget.request_count >= MAX_REQUESTS
+        or inventory_client.budget.stop_reason in {
+            "MAX_REQUESTS_REACHED", "MAX_TOTAL_RUNTIME_REACHED"
+        }
     )
-    logical_datasets = build_logical_dataset_summaries(records, checksums)
     status = (
         "COMPLETE"
-        if incomplete_listings == 0
-        and unresolved_listings == 0
-        and checksum_failures == 0
-        and not budget_exhausted
+        if unresolved_boundaries == 0 and continuity_gaps == 0
+        and checksum_failures == 0 and not budget_reached
         else "PARTIAL"
     )
     return {
-        "schema_version": 1,
-        "inventory_type": "metadata_only_usdm_public_archive_inventory",
+        "schema_version": 2,
+        "inventory_type": "usdm_archive_checksum_binary_search",
         "status": status,
         "started_at_utc": started,
         "finished_at_utc": completed,
         "source": BASE_URL,
-        "listing_method": "official data.binance.vision web UI query parameter prefix",
-        "unsupported_access_methods_not_used": [
-            "regional S3 bucket/listing endpoints",
-            "fapi.binance.com",
-            "proxy or VPN routing",
-        ],
+        "method": (
+            "GET direct object .CHECKSUM sidecars; binary search within the "
+            "official helper coverage window; no directory listing or browser"
+        ),
+        "search_scope": {
+            "start": ARCHIVE_SEARCH_START.isoformat(),
+            "daily_end_policy": "previous UTC calendar day",
+            "monthly_end_policy": "previous complete UTC calendar month",
+            "note": (
+                "First/last dates are reported within this explicit search scope; "
+                "the scope does not assert that no older archive exists."
+            ),
+        },
         "safety_limits": {
             "secrets_used": False,
             "credentials_used": False,
-            "concurrent_listing_requests": 1,
-            "minimum_delay_seconds_between_listing_pages": LIST_DELAY_SECONDS,
-            "max_pages_per_prefix": MAX_PAGES_PER_PREFIX,
-            "max_total_pages": MAX_TOTAL_PAGES,
-            "max_listing_runtime_seconds": MAX_TOTAL_RUNTIME_SECONDS,
-            "per_request_timeout_seconds": HTTP_TIMEOUT_SECONDS,
-            "listing_render_wait_ms": LISTING_RENDER_WAIT_MS,
-            "max_archive_download_bytes": MAX_ARCHIVE_BYTES,
-            "max_checksum_download_bytes": MAX_CHECKSUM_BYTES,
-            "historical_bulk_download": False,
-            "logical_dataset_count": 6,
-            "representative_checksum_checks_per_logical_dataset": 1,
+            "http_method": "GET",
+            "allowed_host": "data.binance.vision",
+            "user_agent": USER_AGENT,
+            "max_requests_total_including_redirect_hops": MAX_REQUESTS,
+            "requests_used": inventory_client.budget.request_count,
+            "minimum_seconds_between_http_requests": MIN_REQUEST_INTERVAL_SECONDS,
+            "max_total_runtime_seconds": MAX_TOTAL_RUNTIME_SECONDS,
+            "per_http_request_timeout_seconds": HTTP_TIMEOUT_SECONDS,
+            "max_redirects_per_url": MAX_REDIRECTS,
+            "redirects_outside_data_binance_vision_allowed": False,
+            "max_checksum_bytes": MAX_CHECKSUM_BYTES,
+            "max_archive_zip_bytes": MAX_ARCHIVE_BYTES,
+            "max_csv_sample_bytes": MAX_CSV_SAMPLE_BYTES,
+            "one_zip_max_per_logical_family": True,
+            "directory_listing_used": False,
+            "browser_or_external_dependency_used": False,
         },
         "sample_symbols": SAMPLE_SYMBOLS,
-        "prefix_count": len(records),
-        "listing_pages_used": pages_used,
-        "global_page_budget_exhausted": budget_exhausted,
-        "incomplete_listing_count": incomplete_listings,
-        "unresolved_listing_count": unresolved_listings,
+        "series_count": len(records),
+        "boundary_searches_incomplete": unresolved_boundaries,
+        "continuity_gaps_at_anchor_samples": continuity_gaps,
         "checksum_sample_count": len(checksums),
         "checksum_verification_failures": checksum_failures,
-        "datasets": logical_datasets,
-        "prefixes": [
-            {key: value for key, value in record.items() if key != "files"}
-            for record in records
-        ],
+        "request_budget_stop_reason": inventory_client.budget.stop_reason,
+        "series": records,
         "checksum_samples": checksums,
-        "errors": errors,
         "interpretation_notes": [
-            "A listing parser/layout failure is not evidence that a dataset does not exist.",
-            "Observed first/last file names and counts are exact only when listing_complete is true.",
-            "Exactly one representative ZIP is downloaded per logical dataset family; klines families use the 1h sample.",
-            "LITUSDT is a reused ticker; directory contents alone do not distinguish its old and new contract incarnations.",
-            "Top-trader fields may be present in daily metrics files but are excluded from project analysis.",
-            "Metrics create_time semantics must be checked per file; issues #491 and #558 report changes/re-publications.",
+            "An HTTP 404 for a .CHECKSUM sidecar is recorded as a missing archive date.",
+            "Only HTTP 200 sidecars count as present; timeouts, refused redirects and 5xx responses are errors, not missing data.",
+            "The binary search assumes an ordered availability boundary; all tested dates, including midpoint gaps, remain recorded for continuity review.",
+            "A binary search stopped by the request/time budget is marked incomplete and is not reported as an exact boundary.",
+            "The search window starts on 2020-01-01 to match the official helper README defaults; dates before that scope are not ruled out.",
+            "LITUSDT is a reused ticker; its old and new contract incarnations must not be joined using the symbol alone.",
+            "Metrics and fundingRate schemas/semantics are retained as observed; undocumented columns are not inferred.",
+            "At most one ZIP per logical family is downloaded: metrics, fundingRate, and the four kline families at 1h.",
         ],
     }
 
+
 def main() -> int:
-    report: dict[str, Any]
     try:
         report = run_inventory()
     except Exception as exc:
         report = {
-            "schema_version": 1,
-            "inventory_type": "metadata_only_usdm_public_archive_inventory",
+            "schema_version": 2,
+            "inventory_type": "usdm_archive_checksum_binary_search",
             "status": "ERROR",
             "started_at_utc": utc_now(),
             "finished_at_utc": utc_now(),
             "source": BASE_URL,
             "errors": [f"{type(exc).__name__}: {exc}"[:1000]],
-            "safety_limits": {
-                "secrets_used": False,
-                "credentials_used": False,
-                "historical_bulk_download": False,
-            },
         }
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_PATH.write_text(
@@ -721,14 +858,14 @@ def main() -> int:
     )
     print(json.dumps({
         "status": report.get("status"),
-        "prefix_count": report.get("prefix_count"),
-        "listing_pages_used": report.get("listing_pages_used"),
-        "checksum_sample_count": report.get("checksum_sample_count"),
+        "series_count": report.get("series_count"),
+        "requests_used": report.get("safety_limits", {}).get("requests_used"),
+        "incomplete_boundaries": report.get("boundary_searches_incomplete"),
+        "checksum_samples": report.get("checksum_sample_count"),
         "artifact_file": str(OUTPUT_PATH),
     }, indent=2))
-    # The workflow's success means the inventory report was emitted. Its JSON
-    # status carries COMPLETE/PARTIAL/ERROR and must be reviewed separately.
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
