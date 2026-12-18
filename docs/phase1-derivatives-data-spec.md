@@ -1,10 +1,10 @@
 # Especificación propuesta — Fase 1: datos de derivados USDⓈ-M
 
-**Estado:** especificación aprobada por el operador con alcance de implementación limitado al diagnóstico manual de conectividad.  
-**Verificación documental:** 2026-12-16.  
-**Alcance:** adquisición, archivo y control de calidad de datos públicos oficiales de Binance USDⓈ-M Futures. No define señales, estrategias, costes de ejecución, parámetros de riesgo, tamaños de posición ni apalancamiento.
+**Estado:** Plan B batch activado tras el diagnóstico manual de conectividad; el inventario del archivo público queda autorizado en un segundo workflow manual.  
+**Verificación documental:** 2026-12-18 UTC (18/12/2026, hora de Argentina).  
+**Alcance:** evaluar y catalogar archivos históricos públicos oficiales de Binance USDⓈ-M Futures. No define señales, estrategias, costes de ejecución, parámetros de riesgo, tamaños de posición ni apalancamiento.
 
-> **Límite vigente:** el único código de Fase 1 autorizado en esta etapa es el workflow manual .github/workflows/diagnose-usdm-connectivity.yml (solo workflow_dispatch, sin secretos y sin cron). No está autorizada la captura continua, la ingesta de datasets, el scanner, el backtester, un runner propio, la configuración de almacenamiento ni ningún otro workflow de Fase 1.
+> **Límite vigente:** además del diagnóstico manual ya ejecutado, solo está autorizado el workflow `.github/workflows/inventory-usdm-public-data.yml`, exclusivamente `workflow_dispatch`, para comprobar sidecars `.CHECKSUM` de rutas de archivo documentadas y verificar como máximo un ZIP por familia lógica. No usa listados ni automatización de interfaz. No está autorizada la ingesta histórica completa, un colector, polling continuo, scanner, backtester, runner propio, almacenamiento externo ni ningún otro trabajo de Fase 1. Este PR no ejecuta ninguno de los workflows.
 
 ## 1. Objetivo y principios
 
@@ -21,15 +21,15 @@ Principios obligatorios:
 
 ## 2. Conectividad: condición previa, no supuesto
 
-### 2.1 Qué está documentado y qué falta comprobar
+### 2.1 Evidencia documental y resultado de conectividad
 
-Binance documenta GET https://fapi.binance.com/fapi/v1/time como prueba de conectividad REST y consulta de hora del servidor, con peso IP 1. Sin embargo, el bloqueo por región/egress desde runners GitHub-hosted ubicados en EE. UU. debe tratarse como **escenario probable**, no como una excepción remota. Binance ha explicado públicamente que impide a residentes de EE. UU. acceder a Binance.com y que utiliza IP como una de sus señales de control. Esa declaración describe el acceso a la plataforma global y **no prueba por sí sola** que todo endpoint público y anónimo de market data deba devolver 403/451; por eso la respuesta REST concreta se verificará desde el runner. Fuente: https://www.binance.com/en/blog/leadership/1942426221780409327
+Binance documenta GET https://fapi.binance.com/fapi/v1/time como endpoint REST público de hora del servidor. Sin embargo, la conectividad desde GitHub-hosted ya no es una hipótesis pendiente: el diagnóstico ejecutado desde el runner GitHub-hosted obtuvo HTTP 451. Por decisión operativa, fapi.binance.com queda clasificado como **NO UTILIZABLE DESDE GITHUB-HOSTED** para este proyecto. No se configurarán reintentos sobre otras rutas, proxies, VPN, espejos ni hostnames para eludir la restricción.
 
-La documentación de API confirma el host oficial fapi.binance.com, pero no garantiza accesibilidad desde una región/red concreta. No se debe diseñar un colector continuo sobre ese host para GitHub-hosted antes de obtener evidencia del diagnóstico manual.
+La evidencia concreta describe el egress y la imagen probados; la decisión de ingeniería es no basar ningún colector de GitHub-hosted en fapi.binance.com. Un eventual colector en ubicación permitida sería una decisión posterior, independiente y sujeta a aprobación expresa del operador; no forma parte de este PR.
 
 ### 2.2 Workflow manual de diagnóstico autorizado
 
-El workflow .github/workflows/diagnose-usdm-connectivity.yml ya está incluido en este PR. Su alcance queda cerrado a:
+El workflow preexistente .github/workflows/diagnose-usdm-connectivity.yml conserva el alcance de diagnóstico que se autorizó y ya fue ejecutado. Su configuración es:
 
 - Único disparador: workflow_dispatch. No incluye cron, workflow_run, push ni pull_request.
 - Runner GitHub-hosted ubuntu-latest; timeout máximo del job: 5 minutos.
@@ -41,20 +41,56 @@ El workflow .github/workflows/diagnose-usdm-connectivity.yml ya está incluido e
 
 Campos principales: checked_at_utc, runner_image, dns_addresses, tls_ok, http_status, elapsed_ms, server_time_ms, clock_skew_ms, error_class, error_message, fapi_reachable y archive_reachable. Los estados DNS, TLS, timeout, HTTP 403/451/5xx y JSON inválido quedan diferenciados.
 
-**Cómo interpretar el resultado:** la ejecución del workflow puede terminar correctamente aunque la conexión a Binance esté bloqueada; el estado de conectividad está en el JSON y en el resumen. Un resultado positivo solo acredita esa imagen/egress en ese momento, no una garantía permanente. Se podrán repetir ejecuciones manuales para comprobar estabilidad; no se programan automáticamente.
+**Resultado confirmado del diagnóstico (ejecución #1, 2026-12-17 UTC):**
 
-### 2.3 Plan B previo: si REST no es accesible desde GitHub-hosted
+- Runner: AWS us-west-2; Ubuntu 26.04 LTS; imagen ubuntu-26.04, versión 20261129.15.1 (runner version 2.338.2).
+- Comprobación: 2026-12-17T00:39:05Z (16/12/2026 21:39:05 en Argentina).
+- fapi.binance.com: DNS correcto, TLS correcto, HTTP 451, fapi_reachable=false.
+- Mensaje mostrado al operador: Service unavailable from a restricted location... 'b. Eligibility'.
+- data.binance.vision: HTTP 200 para el sidecar CHECKSUM de BTCUSDT-1h-2025-01-01; el operador informa que el checksum del archivo se validó correctamente.
+- Ejecución y evidencia: [Actions run #1](https://github.com/AegisTensor/btc-sol-quant-data/actions/runs/49943288083), artefacto usdm-connectivity-diagnostic-49943288083.
 
-Se asume como probable que el egress de GitHub-hosted en EE. UU. pueda encontrar restricciones al acceder a la API global de Binance. El plan B se define antes de intentar cualquier colector:
+**Conclusión operativa:** fapi.binance.com se marca **NO UTILIZABLE DESDE GITHUB-HOSTED**. La finalización exitosa del job solo significa que el diagnóstico pudo registrar el resultado; no significa que fapi sea accesible. El workflow no sorteó ni reintentó la restricción. El resultado de data.binance.vision acredita una vía batch distinta y no demuestra conectividad REST.
 
-| Fuente/entorno | Uso permitido en el plan B | Ventajas | Límites y condición |
-|---|---|---|---|
-| **Binance Public Data** — data.binance.vision | Backfill de klines USD-M 1h/4h/1d y, si el inventario confirma los objetos, mark price, index price y premium-index klines. | Fuente oficial de Binance, batch descargable, con checksum. | No es un feed en vivo. No se presupone que incluya OI, basis, funding, global long/short, taker ratio ni snapshots de libro. Por sí sola no repone métricas de ventana corta ni garantiza snapshots diarios de exchangeInfo/24h ticker. |
-| **Runner propio, en región permitida** | Solo se evalúa después del diagnóstico; permitiría probar los mismos endpoints oficiales REST desde la ubicación autorizada por el operador. | Puede resolver la limitación de egress y sostener captura periódica si las condiciones del servicio lo permiten. | No se crea ni configura ahora. Solo se evalúa con aislamiento/ephemeral runner o repositorio privado y mitigaciones de seguridad de la sección 2.4. No se usa para evadir restricciones geográficas, contractuales o legales. |
+### 2.3 Plan B activado: archivo público batch y decisión posterior sobre tiempo real
 
-**Plan B operativo:** si fapi no responde correctamente desde Actions, se podrá continuar únicamente con investigación batch parcial basada en los archivos históricos oficiales que se confirmen existentes. Si REST no está disponible desde una ubicación permitida, las series OI histórico, basis, funding, ratios long/short y taker con retención limitada no podrán mantenerse con continuidad; el proyecto deberá detener ese tramo y esperar la evaluación autorizada del runner propio. No se sustituirá Binance por proveedor externo ni se afirmará que el archivo público contiene métricas que no enumera.
+El diagnóstico anterior confirma HTTP 451 en el runner probado. En consecuencia, **no se utilizará fapi.binance.com desde GitHub-hosted**. El Plan B tiene dos fases separadas; la segunda no se puede iniciar sin una nueva autorización expresa del operador.
 
-El inventario real de data.binance.vision deberá probarse por símbolo/intervalo/tipo de dato y con checksum. Si un objeto no existe o falla la verificación, su cobertura será UNAVAILABLE o DEGRADED, nunca reconstruida con datos sintéticos.
+#### Fase A — investigación batch desde Binance Public Data
+
+El archivo público oficial https://data.binance.vision queda como fuente de archivos históricos. La documentación y las observaciones del repositorio oficial sustentan el siguiente nivel de confianza:
+
+| Dataset USD-M | Evidencia oficial disponible | Estado antes del inventario |
+|---|---|---|
+| Klines de contrato | README documenta USD-M klines desde /fapi/v1/klines; helper oficial download-kline.py -t um. | **PUBLICACIÓN DOCUMENTADA**; intervalos 1h/4h/1d se verifican por prefijo. |
+| Mark price klines | Helper oficial download-futures-markPriceKlines.py admite um, ficheros diarios y mensuales. | **PUBLICACIÓN DOCUMENTADA**; inventariar disponibilidad real por símbolo/intervalo. |
+| Index price klines | Helper oficial download-futures-indexPriceKlines.py admite um, ficheros diarios y mensuales. | **PUBLICACIÓN DOCUMENTADA**; inventariar disponibilidad real por símbolo/intervalo. |
+| Premium index klines | Helper oficial download-futures-premiumIndexKlines.py admite um, ficheros diarios y mensuales. | **PUBLICACIÓN DOCUMENTADA**; inventariar disponibilidad real por símbolo/intervalo. |
+| Daily metrics (OI, ratios y taker) | El issue oficial #211 muestra el prefijo data/futures/um/daily/metrics/BTCUSDT/ y una muestra con columnas create_time, symbol, sum_open_interest, sum_open_interest_value, count_toptrader_long_short_ratio, sum_toptrader_long_short_ratio, count_long_short_ratio, sum_taker_long_short_vol_ratio. El issue #558 informa de archivos diarios actuales, pero es un reporte de usuario, no una definición de esquema en el README. | **PREFIJO Y MUESTRA REPORTADOS EN EL REPOSITORIO OFICIAL**; esquema, vigencia por símbolo y semántica temporal requieren inventario. Las columnas top-trader no se utilizarán. |
+| Funding rate | El issue oficial #495 reporta archivos bajo data/futures/um/monthly/fundingRate/{SYMBOL}/ y seis sidecars CHECKSUM verificados por su autor. | **ARCHIVO MENSUAL REPORTADO**; el README/helper no lo documenta formalmente. FundingRate diario no está confirmado. |
+| Basis, OI histórico independiente, global long/short y liquidaciones | No se identificó una familia de archivos USD-M para estos datasets en el README ni en los helpers oficiales consultados. | **NO CONFIRMADO EN EL ARCHIVO PÚBLICO**; no asumir que existen ni reconstruir valores ausentes. |
+
+El issue #491 documenta reportes de cambios silenciosos de la convención temporal de create_time (etiquetas de fin/inicio de ventana y cambio de 5 minutos). El issue #558 también reporta republicaciones de métricas. Son reportes del repositorio que exigen validación de filas; no son una especificación formal de Binance. No se debe alinear metrics con velas usando solo el texto de create_time sin comprobar el contenido y registrar las discontinuidades.
+
+El issue #495 contiene una ruta mensual observada para fundingRate y checksums comprobados por el autor del issue. No se ha podido confirmar desde el README o helper oficial una ruta diaria ni una especificación formal de columnas/semántica. El inventario debe determinar lo observable en las muestras y dejar los campos no documentados como UNCONFIRMED.
+
+La especificación REST USD-M publica estructuras de 12 posiciones para klines, mark-price, index-price y premium-index klines. La interpretación de columnas del archivo se contrastará con los esquemas REST oficiales, y el artefacto debe indicar si el CSV contiene cabecera o si los nombres son mapeos posicionales documentados. En caso de mismatch entre cantidad de campos, cabecera y esquema, marcar SCHEMA_MISMATCH y no inventar un mapeo.
+
+El workflow manual `.github/workflows/inventory-usdm-public-data.yml` comprobará directamente en `data.binance.vision` los sidecars `.CHECKSUM` de las rutas de objeto. El patrón sigue el README y los helpers oficiales: `data/futures/um/{daily|monthly}/{dataset}/{SYMBOL}/...`; las familias de klines añaden `/{INTERVAL}/`. Para archivos diarios usa `{SYMBOL}-{INTERVAL}-{YYYY-MM-DD}.zip.CHECKSUM`, para métricas `{SYMBOL}-metrics-{YYYY-MM-DD}.zip.CHECKSUM`, y para funding mensual `{SYMBOL}-fundingRate-{YYYY-MM}.zip.CHECKSUM`. El inventario no construye un catálogo de todos los contratos ni realiza listados de directorio.
+
+La matriz contiene BTCUSDT, ETHUSDT, SOLUSDT, DAMDUSDT y LITUSDT; las combinaciones son klines, markPriceKlines, indexPriceKlines y premiumIndexKlines en 1h/4h/1d, metrics diario y fundingRate mensual. Se prueban fechas ancla y se completan los límites mediante búsqueda binaria. Cada solicitud queda registrada, incluidos los HTTP 404 y fechas ausentes. La búsqueda se limita a la ventana declarada desde 2020-01-01; los límites que no se puedan cerrar dentro del presupuesto se marcan incompletos, nunca como fechas exactas. Las fechas de muestreo ayudan a detectar discontinuidades, pero una muestra no prueba continuidad diaria completa.
+
+Se verifica como máximo un ZIP por cada una de seis familias lógicas (metrics, fundingRate, klines, markPriceKlines, indexPriceKlines y premiumIndexKlines); las familias de klines usan 1h para el ZIP de muestra. Solo se descarga tras obtener su sidecar, con tamaño máximo de 20 MiB. El ZIP se comprueba con SHA-256 y se inspeccionan cabecera/columnas, resolución observada y hasta tres filas de ejemplo. El resto de observaciones proviene únicamente de los sidecars pequeños; no se descargan históricos completos, no se llama a Futures REST y no se escriben datasets en Git.
+
+**Transporte y límites:** solo HTTP GET a `https://data.binance.vision`, con User-Agent identificado, como máximo 400 solicitudes contando saltos de redirección, pausa mínima de 1 segundo entre solicitudes, timeout por solicitud de 10 segundos y deadline global de 10 minutos. Las redirecciones se siguen únicamente si permanecen en HTTPS y en el host exacto `data.binance.vision`; cualquier otro destino se rechaza. El script usa exclusivamente la biblioteca estándar de Python. No utiliza Playwright, Chromium, dependencias pip, interfaz web, listados, hostname S3 regional, proxies ni VPN.
+
+El contrato reciente de muestra será DAMDUSDT, anunciado por Binance para lanzamiento el 2026-12-08. LITUSDT se incluye únicamente como ejemplo de ticker reutilizado: el issue #495 describe el settlement del antiguo perpetuo Litentry y una nueva incarnation posterior con el mismo símbolo. La ruta por símbolo no permite distinguir ambas incarnations por sí sola; el inventario debe conservar esa limitación y no mezclar series sin identidad/fechas verificadas.
+
+#### Fase B — posible captura en vivo, requiere aprobación posterior expresa
+
+Después de revisar el inventario batch, podrá presentarse una propuesta separada para evaluar un colector en tiempo real, únicamente desde una ubicación permitida y tras una aprobación expresa del operador. La propuesta deberá aplicar todas las mitigaciones de la sección 2.4, además de documentar región, egress, continuidad, rate limits, aislamiento, credenciales estrictamente necesarias para almacenamiento y controles de acceso.
+
+**Esta Fase B no está autorizada todavía.** Este PR no crea runner propio, no configura un entorno privado, no realiza llamadas a endpoints bloqueados, no crea storage, no inicia captura continua y no intenta sortear restricciones regionales.
 
 ### 2.4 Riesgos y mitigaciones de un runner propio en un repositorio público
 
@@ -97,23 +133,42 @@ La tabla resume las rutas oficiales documentadas. Cuando Binance no declara una 
 
 ### 3.1 Qué se puede reconstruir del archivo oficial
 
-El repositorio oficial binance/binance-public-data describe datos agregados en ficheros diarios/mensuales, con publicación diaria al día siguiente y mensual el primer lunes. Su guía de scripts para Futures declara descargas USD-M de indexPriceKlines, markPriceKlines y premiumPriceKlines desde 2020-01-01. El README identifica también la procedencia de las klines USD-M (/fapi/v1/klines) y aggTrades.
+La evidencia formal del repositorio binance/binance-public-data confirma publicación diaria/mensual general y documenta USD-M klines. Los helpers oficiales declaran descarga de USD-M indexPriceKlines, markPriceKlines y premiumIndexKlines en períodos diarios y mensuales. La matriz de la sección 2.3 separa esa documentación formal de las métricas y fundingRate conocidos por issues de usuarios del mismo repositorio.
 
-Comprobación requerida antes de declarar reconstruible cualquier dataset:
+Para el dataset de metrics, la muestra de #211 presenta ocho columnas. Las columnas de top-trader quedan excluidas del consumo de este proyecto, pero pueden aparecer en el CSV; el inventario debe conservarlas como campos crudos sin incorporarlas a análisis. El reporte #558 observa alrededor de 289 filas en un día completo, compatible con una cadencia nominal de cinco minutos, pero esto no garantiza continuidad ni significado temporal estable. El reporte #491 identifica un cambio de convención de create_time en 2026; cada archivo debe validarse por separado y el manifiesto debe registrar la resolución observada y anomalías de etiquetas temporales.
 
-1. Enumerar el árbol público real para USD-M, tipos de datos, intervalos, símbolos y fechas; no inferir existencia por el nombre de otro script.
-2. Descargar un archivo pequeño de al menos un contrato activo y uno deslistado, si existe en el archivo.
-3. Verificar el .CHECKSUM publicado, tamaño, esquema, timestamp/unidad y cobertura.
-4. Comparar una muestra de filas del archivo con REST cuando la conectividad esté disponible.
-5. Registrar por dataset el primer/último timestamp recuperable y los intervalos ausentes.
+Para fundingRate, #495 contiene una ruta mensual observada y checksums comprobados por el autor del issue. No se ha podido confirmar desde el README o helper oficial una ruta diaria ni una especificación formal de columnas. El inventario debe determinar lo observable en las muestras y dejar los campos no documentados como UNCONFIRMED.
 
-La documentación pública consultada **no enumera** un archivo histórico oficial para OI, basis, global long/short, taker ratio ni un archivo público de liquidaciones. No se asumirá que puede recuperarse retrospectivamente el mes que ya haya vencido en los endpoints de ventana corta. La primera acción, tras aprobar la arquitectura, debe ser comenzar a guardar esas métricas.
+La especificación del REST USD-M publica estructuras de 12 posiciones para klines, mark-price, index-price y premium-index klines. La interpretación de columnas del archivo se contrastará con los esquemas REST oficiales, y el artefacto debe indicar si el archivo CSV contiene cabecera o si los nombres son mapeos posicionales documentados. En caso de mismatch entre cantidad de campos, cabecera y esquema, marcar SCHEMA_MISMATCH y no inventar un mapeo.
+
+### 3.2 Inventario manual por comprobación directa de objetos (no es un colector)
+
+El workflow `.github/workflows/inventory-usdm-public-data.yml` queda autorizado como trabajo de solo lectura y exclusivamente manual (`workflow_dispatch`). Usa únicamente Python estándar y peticiones GET directas a `data.binance.vision`. No usa Playwright, Chromium, un navegador, listados de directorio ni la interfaz web.
+
+El universo de muestra conserva cinco símbolos:
+- BTCUSDT y ETHUSDT como activos principales;
+- SOLUSDT como altcoin líquida;
+- DAMDUSDT como contrato reciente (anunciado para 2026-12-08);
+- LITUSDT como ticker reutilizado; no se debe considerar identificador inmutable del contrato histórico.
+
+Por símbolo comprueba los sidecars `.CHECKSUM` de:
+- klines, markPriceKlines, indexPriceKlines y premiumIndexKlines en 1h, 4h y 1d;
+- metrics diario;
+- fundingRate mensual.
+
+Las rutas y nombres de archivo se construyen con el patrón de los helpers oficiales del README: `data/futures/um/{daily|monthly}/{dataset}/{SYMBOL}/{INTERVAL?}/{filename}.zip.CHECKSUM`. Para cada serie se registran las fechas ancla consultadas, las fechas faltantes y todos los HTTP 404. Sobre las fechas disponibles se aplica búsqueda binaria para estimar la primera y última fecha dentro del alcance del archivo; si el presupuesto o el tiempo impiden cerrar un extremo, el estado se marca incompleto y no se publica una fecha exacta. La búsqueda parte de 2020-01-01, que es la ventana declarada por los helpers oficiales; no demuestra inexistencia de archivos anteriores. Unas fechas ancla y los puntos intermedios comprobados ayudan a señalar gaps, pero no equivalen a certificar continuidad completa.
+
+El script descarga como máximo un ZIP por familia lógica (seis en total): metrics, fundingRate y las cuatro familias de klines, usando 1h para estas últimas. El ZIP debe tener un sidecar válido, no exceder 20 MiB y superar SHA-256. Se documentan cabecera, columnas observadas o mapeo posicional respaldado por README, resolución temporal derivada de timestamps y hasta tres filas de muestra. La descarga se limita a esas seis muestras; no hay backfill histórico.
+
+Límites globales: máximo 400 solicitudes HTTP incluyendo redirecciones; pausa mínima de 1 segundo entre solicitudes; timeout de 10 segundos por solicitud y 10 minutos de tiempo total; User-Agent identificado; solo HTTPS y host exacto `data.binance.vision` para redirecciones. El archivo JSON registra solicitudes usadas, errores, 404, límites de búsqueda incompletos y resultados de checksum. El workflow conserva el artefacto `diagnostics/usdm-public-data-inventory.json` por 30 días. **No se ejecuta desde el PR; el operador decidirá cuándo lanzarlo manualmente.**
+
+Este inventario no obtiene el universo completo de contratos. El universo vigente y sus metadatos se obtendrán más adelante mediante un colector desde una ubicación permitida, como decisión de la Fase B. Esa fase requiere una propuesta y aprobación expresa separadas; no se crea ni se ejecuta ningún colector en este PR.
 
 ## 4. Universo del scanner y sesgo de supervivencia
 
 ### 4.1 Construcción del universo vigente
 
-Obtener el inventario vigente desde GET /fapi/v1/exchangeInfo y mantener **todo el universo de contratos perpetuos USDT activos** como universo base de observación:
+En una eventual Fase B, y solo tras aprobación expresa, obtener el inventario vigente mediante un colector que opere desde una ubicación permitida (la fuente y el método se decidirán entonces). Mantener **todo el universo de contratos perpetuos USDT activos** como universo base de observación. Este paso no forma parte del inventario batch ni de este PR:
 
 - contractType == PERPETUAL
 - quoteAsset == USDT y marginAsset == USDT
@@ -353,27 +408,24 @@ Si en otra fase se solicitara captura continua de otros streams públicos, se re
 
 ## 10. Decisiones que permanecen abiertas
 
-Las siguientes decisiones del operador ya están resueltas para el diseño actual:
+Las siguientes decisiones del operador ya están resueltas:
 
-- Fuente de mercado: solo Binance REST y Binance Public Data oficial; no proveedor externo de datos.
-- Conectividad: aprobado el diagnóstico manual; acceso fapi desde Actions aún no se considera probado.
-- Runner propio: solo evaluar después del diagnóstico, en la región permitida por el operador y con las mitigaciones de la sección 2.4. No autorizado construirlo ni desplegarlo ahora.
-- Universo: todo el universo de perpetuos USDT para datos base; captura profunda continua solo para 25–50 contratos líquidos.
-- Métricas profundas fuera de shortlist: captura bajo demanda al activarse un evento (por ejemplo variación grande de 24h). Los umbrales se decidirán después de medir distribuciones.
-- Top-trader ratios excluidos.
-- Velas 1h/4h/1d; no 1m ni aggTrades.
-- Almacenamiento: nada grande en Git; medir tamaños antes de elegir R2/B2 u otro bucket. No se crean credenciales ni buckets ahora.
-- Liquidaciones: fuera del requisito de Fase 1.
+- Fuente: solo Binance REST y Binance Public Data oficial; no se utilizarán proveedores de datos externos.
+- Conectividad: diagnóstico de GitHub-hosted mostró HTTP 451; fapi.binance.com queda **NO UTILIZABLE DESDE GITHUB-HOSTED**. No se intenta evadir la restricción.
+- Plan B fase A: inventario y backfill batch de archivos oficiales efectivamente listados y verificados.
+- Plan B fase B: colector vivo en ubicación permitida solo se podrá evaluar después de revisar el inventario y con aprobación expresa posterior.
+- Universo, métricas profundas, top-trader ratios, intervalos 1h/4h/1d, almacenamiento y exclusión de liquidaciones continúan conforme a las decisiones previas. No se cambian reglas, estrategias, costes ni riesgo.
 
-Después de ejecutar el diagnóstico solo quedarán por decidir, con evidencia:
+Después del inventario, las decisiones todavía abiertas serán:
 
-1. Si el resultado de fapi permite REST desde GitHub-hosted o si el Plan B limita la primera etapa a Binance Public Data.
-2. Si procede evaluar un runner propio en región permitida, ephemeral/aislado o con separación en repositorio privado.
-3. El proveedor/coste/retención del almacenamiento externo, tras medir volumen real y restauración de muestra.
-4. El tamaño exacto de shortlist (25, 50 o dinámica entre ambos), cadencia efectiva y umbrales de filtros/eventos, definidos con distribuciones observadas, sin optimizar estrategias.
-5. La cadencia de captura de métricas limitadas a 30 días y el grado de continuidad que el runner realmente pueda sostener.
+1. Cuáles de los prefijos y archivos realmente existen por símbolo/intervalo; cobertura histórica first/last, huecos, tamaños y checksum.
+2. Si las columnas y resolución observadas de metrics y fundingRate tienen semántica suficientemente fiable para su uso; en especial, el comportamiento temporal de create_time y la presencia de republicaciones.
+3. Si fundingRate diario existe; la evidencia documental actual solo permite confirmar una observación de archivo mensual reportada en #495.
+4. Qué backfill batch concreto tiene suficiente calidad/cobertura para el uso de investigación; no declarar completo lo que no se haya enumerado y verificado.
+5. Solo después, si tiene sentido presentar una propuesta aparte de colector en vivo en ubicación permitida. Requiere aprobación expresa y todas las mitigaciones de la sección 2.4.
+6. La elección de almacenamiento externo, cadencias y filtros permanece pendiente de medir volumen/cobertura; este PR no configura storage ni cambia dichos parámetros.
 
-## 11. Fuentes oficiales consultadas (16/12/2026)
+## 11. Fuentes oficiales consultadas (18/12/2026 UTC)
 
 1. [Binance USDⓈ-M Futures — General API Information](https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/general-info) — host REST fapi.binance.com, timestamps y códigos HTTP.
 2. [Binance USDⓈ-M Futures — Market Data REST API](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api) — endpoint de hora, exchangeInfo, klines, mark/index/premium, funding, OI, basis, ratios, ticker, depth, ADL risk y límites específicos.
@@ -386,5 +438,17 @@ Después de ejecutar el diagnóstico solo quedarán por decidir, con evidencia:
 9. [Cloudflare R2 — S3 API credentials](https://developers.cloudflare.com/r2/get-started/s3/) — scope de permisos por bucket, Access Key ID, Secret Access Key y endpoint.
 10. [Backblaze B2 — Pricing](https://www.backblaze.com/cloud-storage/pricing) — primeros 10 GB gratuitos, precio publicado y egress incluido.
 11. [GitHub Actions — Usage limits](https://docs.github.com/en/actions/reference/limits) — límites de ejecución de jobs GitHub-hosted y self-hosted.
+
+
+12. [Binance Public Data — README oficial](https://github.com/binance/binance-public-data) — estructura diaria/mensual, USD-M klines y CHECKSUM.
+13. [Binance Public Data — Python README](https://github.com/binance/binance-public-data/blob/master/python/README.md) — helpers oficiales USD-M para klines, indexPriceKlines, markPriceKlines y premiumPriceKlines.
+14. [Binance Public Data — Issue #211](https://github.com/binance/binance-public-data/issues/211) — muestra de prefijo daily/metrics y columnas publicadas por el usuario; no sustituye a un contrato formal de esquema.
+15. [Binance Public Data — Issue #558](https://github.com/binance/binance-public-data/issues/558) y [Issue #491](https://github.com/binance/binance-public-data/issues/491) — reportes de usuarios sobre republicaciones de metrics y cambios de convención de create_time; obligan a validar timestamps por archivo.
+16. [Binance Public Data — Issue #495](https://github.com/binance/binance-public-data/issues/495) — observación de rutas mensuales fundingRate y comprobación de sidecars CHECKSUM por el autor; no confirma publicación diaria ni un schema formal.
+17. [Binance Public Data — Issue #511](https://github.com/binance/binance-public-data/issues/511) — respuesta de un colaborador: el hostname S3 regional no es un endpoint soportado; se debe utilizar data.binance.vision y seguir los términos de automatización.
+18. [Binance — anuncio de perpetuos USDⓈ-M de diciembre 2026](https://www.binance.com/en/support/announcement/detail/13229760a8d2412eb063f6005c3229f8) — lanzamiento de DAMDUSDT el 2026-12-08, utilizado como ejemplo de contrato reciente.
+19. [Binance USDⓈ-M Futures — Market Data REST API](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data) — estructuras posicionales de 12 campos para klines, mark-price, index-price y premium-index klines. La documentación REST describe la respuesta API; el archivo se verificará de forma independiente.
+20. [Diagnóstico de conectividad USD-M, run #1](https://github.com/AegisTensor/btc-sol-quant-data/actions/runs/49943288083) — evidencia runtime observada el 2026-12-17 UTC desde runner GitHub-hosted us-west-2; HTTP 451 para fapi y HTTP 200 en data.binance.vision.
+
 
 Las rutas y límites son una lectura de la documentación vigente en la fecha indicada; Binance puede cambiarlos. La implementación debe volver a comprobar el catálogo oficial y registrar resultados efectivos antes de consumir un endpoint.
