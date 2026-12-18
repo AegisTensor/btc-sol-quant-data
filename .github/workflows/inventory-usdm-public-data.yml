@@ -10,7 +10,7 @@ jobs:
   inventory:
     name: Read-only USD-M archive inventory
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # pinned action revision
@@ -18,11 +18,7 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # pinned action revision
         with:
           python-version: "3.12"
-      - name: Install browser automation dependency
-        run: python3 -m pip install --disable-pip-version-check --no-input playwright==1.66.0
-      - name: Install Chromium
-        run: python3 -m playwright install --with-deps chromium
-      - name: Inventory official public prefixes and verify representative checksums
+      - name: Inventory direct archive CHECKSUM sidecars
         run: python3 scripts/inventory_usdm_public_data.py
       - name: Upload inventory JSON
         if: always()
