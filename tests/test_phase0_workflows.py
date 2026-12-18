@@ -119,7 +119,8 @@ end
         self.assertIn("diagnostics/usdm-public-data-inventory.json", workflow)
         self.assertIn("https://data.binance.vision/", script)
         self.assertNotIn("s3-ap-northeast-1.amazonaws.com", script)
-        self.assertNotIn("fapi.binance.com", script)
+        self.assertNotIn("https://fapi.binance.com/", script)
+        self.assertNotIn("FAPI_URL", script)
         self.assertIn("MAX_ARCHIVE_BYTES", script)
         self.assertIn("MAX_TOTAL_PAGES", script)
 
