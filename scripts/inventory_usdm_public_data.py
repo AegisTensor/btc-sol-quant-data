@@ -19,7 +19,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 BASE_URL = "https://data.binance.vision/"
 OUTPUT_PATH = Path("diagnostics/usdm-public-data-inventory.json")
@@ -147,7 +147,7 @@ class OfficialArchiveClient:
 
     def __init__(self, budget: RequestBudget | None = None):
         self.budget = budget or RequestBudget()
-        self.opener = build_opener(NoRedirectHandler())
+        self.opener = build_opener(ProxyHandler({}), NoRedirectHandler())
         self.response_cache: dict[str, dict[str, Any]] = {}
 
     def get(self, url: str, max_bytes: int) -> dict[str, Any]:
