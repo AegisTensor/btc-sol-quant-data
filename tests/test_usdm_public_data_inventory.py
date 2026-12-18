@@ -122,7 +122,7 @@ class UsdmPublicArchiveInventoryTests(unittest.TestCase):
             "verification_status": "NO_REPRESENTATIVE_ZIP_LISTED",
         }]
         summary = inventory.build_logical_dataset_summaries(records, checksums)[0]
-        listing = summary["listings_by_symbol_and_period"][0]
+        listing = summary["listings_by_symbol_period_and_interval"][0]
         self.assertIsNone(listing["first_file"])
         self.assertIsNone(listing["last_file"])
         self.assertFalse(listing["listing_complete"])
@@ -130,11 +130,21 @@ class UsdmPublicArchiveInventoryTests(unittest.TestCase):
 
     def test_checksum_targets_are_one_per_logical_dataset(self):
         groups = inventory.build_checksum_targets([])
-        self.assertEqual(len(groups), 14)
+        self.assertEqual(len(groups), 6)
+        self.assertEqual(
+            {item["dataset"] for item in groups},
+            {
+                "metrics", "fundingRate", "klines", "markPriceKlines",
+                "indexPriceKlines", "premiumIndexKlines",
+            },
+        )
         self.assertEqual(
             sum(item["verification_status"] == "NO_REPRESENTATIVE_ZIP_LISTED" for item in groups),
-            14,
+            6,
         )
+        self.assertTrue(all(
+            item["sample_interval"] in (None, "1h") for item in groups
+        ))
 
 
 if __name__ == "__main__":
