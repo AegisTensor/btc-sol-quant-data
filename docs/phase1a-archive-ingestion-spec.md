@@ -329,11 +329,11 @@ Política:
 
 ## 8. Persistencia en Git y tamaño estimado
 
-**Guardar en Git, rama `market-data`:**
-- OHLCV agregados 1h/4h/1d de klines, mark, index y premium;
+**Guardar en Git, rama independiente `market-data-futures`:**
+- OHLCV 1h descargado más OHLCV 4h/1d derivados exactamente desde 1h para klines, mark, index y premium;
 - metrics agregadas 1h/4h/1d;
 - funding events normalizados y sus agregados 1h/4h/1d;
-- manifiesto, resúmenes de cobertura, calidad y hashes de ZIP fuente;
+- `data/futures/um/manifest.json`, `state/usdm_ingestion_checkpoint.json`, resúmenes de cobertura/calidad y hashes de ZIP fuente;
 - muestras pequeñas de auditoría solo si no contienen datos redundantes.
 
 **No guardar en Git:**
@@ -344,7 +344,7 @@ Política:
 
 Los CSV crudos de metrics 5m son reconstruibles desde los ZIPs archivados y sus SHA-256, pero si se requiere reproducibilidad byte a byte, los ZIP originales deben conservarse fuera de Git en almacenamiento de artefactos aprobado; esta especificación no autoriza crear ese storage. Si no se conservan, el repositorio registra hash y URL, pero no garantiza que Binance mantenga el archivo indefinidamente.
 
-**Estimación de tamaño:** para 2020-01 a 2026-12, cuatro símbolos y el esquema descrito, los agregados de precio (cuatro familias × tres intervalos), metrics (tres rejillas) y funding pueden ocupar aproximadamente **100–250 MB de CSV sin comprimir**. Es una estimación de orden de magnitud, no medida: depende del rango real, columnas finales, precisión decimal y huecos. Los crudos de metrics 5m pueden sumar varios millones de filas (aprox. 2,9 millones para 4 símbolos × 2.543 días × 288 muestras/día antes de deduplicar); se excluyen deliberadamente de Git. Medir tamaño real tras un piloto de un símbolo/mes y revisar el crecimiento de la rama antes de ampliar.
+**Estimación de tamaño:** el orden de magnitud propuesto sigue siendo **100–250 MB de CSV agregados sin comprimir** para cuatro símbolos, cuatro familias de precio y tres rejillas (1h fuente + 4h/1d derivados), metrics 1h/4h/1d y funding. Es una estimación heredada de dimensionalidad equivalente, no una medición ni una garantía; debe volver a medirse con el piloto y se almacenará solo en `market-data-futures`. Para metrics, el intervalo calculado de 5.406–6.201 días equivale a aproximadamente **1,56–1,79 millones de filas** si se confirman 288 snapshots únicos/día. La muestra observada de 576 filas el 2020-11-13 impide dar por confirmada esa densidad diaria: si ese patrón de 576 se repitiese en todos los días, serían aproximadamente **3,11–3,57 millones de filas antes de deduplicar**. No se debe decidir almacenamiento basándose en esa extrapolación hasta resolver el duplicado y los límites de ventana. Los crudos metrics 5m no se guardan en Git. Medir bytes y filas del piloto por símbolo/familia y revisar el crecimiento de la rama antes de ampliar.
 
 ## 9. Tramo reciente no cubierto por el archivo
 
@@ -370,19 +370,21 @@ DAMDUSDT tampoco forma parte del alcance de ingesta Fase 1A. El resultado inconc
 
 ### 11.1 Tests unitarios requeridos
 
-1. Constructor de rutas para monthly/daily klines, mark, index, premium; metrics diario y funding mensual; cuatro símbolos exactos.
+1. Constructor de rutas monthly/daily para klines, mark, index y premium 1h; metrics diario; funding mensual; cuatro símbolos exactos.
 2. Validación de host, HTTPS, redirecciones, User-Agent y rechazo de destinos externos.
-3. Contador global de solicitudes incluyendo redirecciones; pausa ≥1s; tope 400; deadline 600s; timeout individual.
+3. Contador global de solicitudes incluyendo redirecciones; pausa ≥1s; tope 4.500; deadline 5.400s; timeout individual de 10s.
 4. Parser de sidecar, SHA-256 del ZIP, ZIP corrupto, ZIP mayor de 20 MiB y CSV ausente.
 5. CSV con/sin encabezado; mapeo posicional klines 12 columnas; mismatch de anchura/tipos.
 6. Normalización de timestamps ms/segundos, UTC, orden, duplicados y timestamps inválidos.
 7. Metrics 576 filas con una fila duplicada inicial: dedup exacta por clave/contenido, conteos 576→575 si y solo si se confirma una repetición exacta, y prueba de duplicado conflictivo que bloquea.
-8. Agregación 5m→1h/4h/1d: 12/48/288 observaciones esperadas, buckets incompletos, último valor, media y cobertura sin forward-fill.
-9. Funding: eventos irregulares, cero eventos en bucket, múltiples eventos y agregados sin inventar tasa cero.
-10. Búsqueda galopante y refinamiento binario sobre 1h, límites exactos, frontera fuera del scope, gaps internos y margen de publicación.
-11. Reanudación idempotente, checkpoints y no redescarga de objetos VERIFIED.
-12. Manifiesto: hashes fuente/derivado, timestamps, versión, cobertura, huecos, estado de publicación y data gate separado del Spot.
-13. Universo restringido a BTC/ETH/SOL/XRP y test que impida incluir DAMD/LIT por accidente.
+8. Agregación de precio 1h→4h/1d: OHLC, volúmenes y contadores usando reglas exactas por campo, buckets UTC completos y rechazo de horas faltantes; comparar con muestras directas 4h/1d y registrar tolerancias.
+9. Agregación metrics 5m→1h/4h/1d: 12/48/288 observaciones esperadas, buckets incompletos, último valor, media y cobertura sin forward-fill.
+10. Funding: eventos irregulares, cero eventos en bucket, múltiples eventos y agregados sin inventar tasa cero.
+11. Búsqueda galopante y refinamiento binario sobre 1h, límites exactos, frontera fuera del scope, gaps internos y margen de publicación.
+12. Reanudación idempotente desde la rama `market-data-futures`, checkpoint/manifest coherentes y no redescarga de objetos VERIFIED.
+13. Aislamiento de ramas y concurrencia: commits USD-M solo a `market-data-futures`, Spot solo a `market-data`, grupo `usdm-archive-ingestion` distinto de `market-data-update`.
+14. Manifiesto: hashes fuente/derivado, timestamps, versión, cobertura, huecos, estado de publicación y data gate independiente de Spot.
+15. Universo restringido a BTC/ETH/SOL/XRP y test que impida incluir DAMD/LIT por accidente.
 
 ### 11.2 Criterios de aceptación del piloto y del backfill
 
@@ -395,16 +397,19 @@ DAMDUSDT tampoco forma parte del alcance de ingesta Fase 1A. El resultado inconc
 - El manifiesto verifica los hashes fuente y derivados y el data gate USDⓈ-M falla de forma cerrada ante degradación.
 - El backfill se puede reanudar sin duplicar ni descargar de nuevo objetos verificados.
 - El resumen de ejecución reporta peticiones, bytes, duración, límites, errores, pendientes, huecos y tamaño en Git.
+- Cada checkpoint intermedio se puede restaurar en una nueva ejecución; un push interrumpido no adelanta el cursor ni pierde el último estado confirmado.
+- Ningún archivo ni checkpoint USD-M se escribe en `market-data`; las actualizaciones horarias Spot no pueden sobrescribir la rama `market-data-futures`.
 - No se altera Spot, no se modifica estrategia/riesgo, no se ejecutan órdenes ni workflows no autorizados.
 
 ## 12. Decisiones pendientes antes de implementar
 
-1. Confirmar el patrón exacto de archivo mensual/diario para cada familia contra el README/helper vigente y fijarlo con pruebas de rutas.
+1. Confirmar el patrón exacto de archivo mensual/diario para cada familia contra el README/helper vigente y fijarlo con pruebas de rutas. Confirmar en el piloto cuándo aparece el monthly tras el primer lunes.
 2. Confirmar semántica/columnas de funding y unidad temporal de metrics en más de una fecha.
 3. Determinar si ZIP mensual supera 20 MiB para algún símbolo/intervalo; si ocurre, decidir partición por archivos diarios o un límite alternativo mediante autorización expresa.
 4. Validar empíricamente los márgenes iniciales de publicación 72h/96h; no son SLA oficial.
-5. Medir tamaño real de CSV agregados en el piloto.
+5. Medir tamaño real de CSV agregados en el piloto y validar métricas de 576 filas antes de extrapolar su densidad diaria.
 6. Aprobar por separado cualquier almacenamiento externo para ZIP originales y la Fase B del colector reciente/universo ampliado.
+7. Aprobar la implementación posterior del workflow de 60–90 minutos, el presupuesto por ejecución de 4.500 requests y los commits/checkpoints a `market-data-futures`; esta documentación no lo ejecuta ni lo crea.
 
 ---
 
