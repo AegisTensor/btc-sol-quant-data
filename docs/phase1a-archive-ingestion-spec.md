@@ -100,11 +100,13 @@ Esto no aumenta la carga instantánea ni la tasa de solicitudes a Binance: se co
 El descubrimiento de inicio/fin se realiza **solo con klines de contrato 1h** para BTCUSDT, ETHUSDT, SOLUSDT y XRPUSDT. No se ejecuta búsqueda de límites independiente para 4h, 1d, mark, index, premium, metrics ni funding. Sus coberturas se registran por separado a partir de los sidecars descargados y de probes puntuales.
 
 Procedimiento por símbolo:
-1. Elegir una fecha ancla 1h cuyo sidecar `.CHECKSUM` responda 200.
-2. Para buscar hacia atrás, probar fechas cada vez más alejadas desde el ancla con saltos 1, 2, 4, 8, 16, 32… días hasta encontrar un 404 fuera del margen de publicación o alcanzar el límite inferior de búsqueda. Para buscar hacia delante, aplicar la misma progresión desde el ancla hacia el presente, sin tratar fechas recientes dentro del margen de publicación como ausencias.
-3. Una vez acotado el intervalo 404/200, hacer búsqueda binaria por día hasta identificar el primer/último día con archivo. El resultado es la primera/última fecha diaria de archivo 1h observada, no el primer/último timestamp de vela del CSV.
-4. Descargar el ZIP diario 1h del primer y último día disponibles y verificar el primer/último open_time de las filas. Si la ruta mensual es la única publicada para el tramo, usar el sidecar mensual para acotar por mes y documentar que la resolución del límite es mensual; no declarar precisión diaria sin un archivo diario comprobable.
-5. Registrar todas las probes, status, fecha, URL, tiempo, y si el resultado se interpretó como PRESENT, ABSENT_CONFIRMED o PENDING_PUBLICATION.
+1. Elegir un archivo ancla mensual 1h cuyo sidecar §.CHECKSUM§ responda 200; si el ancla cae en el mes en curso, usar el archivo diario 1h.
+2. Buscar hacia atrás con saltos exponenciales de períodos de archivo (1, 2, 4, 8, 16… meses), hasta un 404 fuera del margen de publicación o el límite histórico de búsqueda. Buscar hacia delante con la misma progresión hasta el último período publicado, sin clasificar fechas recientes como ausencias antes de su margen.
+3. Una vez acotado el intervalo 404/200, hacer búsqueda binaria en el mismo eje de períodos: por mes cuando se consulta monthly y por día solo cuando se consulta daily. El inicio/fin informado debe declarar la granularidad del límite.
+4. Descargar/validar el ZIP mensual 1h de los períodos frontera y comprobar el primer/último §open_time§ real de las filas. Solo refinar a fecha diaria si existe sidecar daily para esa fecha; no asumir archivos daily históricos ni presentar precisión diaria a partir de un ZIP mensual.
+5. Registrar todas las probes, status, período, URL, tiempo y estado PRESENT, ABSENT_CONFIRMED o PENDING_PUBLICATION. Las búsquedas de límites no descargan 4h/1d ni ninguna otra familia.
+
+
 
 La búsqueda galopante reduce probes en rangos largos, pero la hipótesis de frontera monotónica no demuestra que no haya archivos aislados anteriores o posteriores. Las probes de continuidad y los huecos internos siguen siendo necesarios. Si aparecen datos antes del supuesto inicio o después del supuesto fin, reabrir el límite y recalcularlo.
 
@@ -122,9 +124,9 @@ Para cada serie distinta de klines 1h:
 
 - Host permitido exacto: `data.binance.vision`, HTTPS.
 - Método: GET solamente. User-Agent estable e identificado como cliente de investigación del repositorio, con versión/contacto del proyecto; no usar un User-Agent de navegador.
-- Máximo 400 solicitudes por ejecución, incluyendo cada salto de redirección.
-- Pausa mínima de 1 segundo entre inicios de solicitudes HTTP.
-- Deadline total de 600 segundos por ejecución; timeout de conexión/lectura por petición según el límite vigente de 10 segundos.
+- Máximo propuesto de **4.500 solicitudes HTTP por ejecución**, contando cada salto de redirección (el inventario anterior estaba limitado a 400).
+- Pausa mínima de 1 segundo entre inicios de solicitudes HTTP; secuencial, sin paralelismo.
+- Deadline total propuesto de **5.400 segundos (90 minutos)** por ejecución (el inventario anterior era de 600 segundos); timeout de conexión/lectura por petición: 10 segundos.
 - Redirecciones solo HTTPS al host exacto permitido; rechazar cualquier cambio de host, downgrade a HTTP o cadena excesiva.
 - Sidecar de checksum: lectura acotada a pocos KB. ZIP: tamaño máximo 20 MiB por objeto mientras ese límite siga vigente. Si un ZIP supera el máximo, registrar `OVERSIZE_BLOCKED`; no elevar el límite automáticamente.
 - No usar listados, UI, Playwright, Chromium, librerías externas, S3 regional, proxy ni VPN.
@@ -138,13 +140,13 @@ El manifiesto guarda la URL exacta, nombre de objeto, checksum esperado, SHA-256
 
 ### 4.3 Desfase de publicación
 
-La fecha del nombre del archivo representa un período UTC, no garantiza que el objeto esté disponible inmediatamente al cierre del período. Se aplican estas reglas:
-- Día UTC actual: `OPEN_PERIOD`, no se consulta ni se clasifica como hueco.
-- Días recientes dentro de un margen configurable de publicación: `PENDING_PUBLICATION`; no cuentan como ausencia confirmada.
-- Mes recién cerrado: el ZIP mensual permanece `PENDING_PUBLICATION` durante el margen configurado; durante ese margen se puede continuar usando los ZIPs diarios ya publicados del mes nuevo, sin duplicar períodos.
-- El margen inicial será conservador y configurable (propuesta: 72 horas para diarios y 96 horas para mensuales), pero **no es un SLA publicado por Binance**. Se debe validar empíricamente con timestamps de disponibilidad de varias ejecuciones y ajustarlo antes de considerarlo una regla estable.
-- Tras el margen, un 404 puede clasificarse `ABSENT_CONFIRMED` para ese objeto, manteniendo la evidencia y permitiendo reconsulta controlada. No confundir 404 con timeout, 429 o 5xx.
-- Cada archivo registra `observed_available_at_utc`; esto permite medir la demora real de publicación y evitar que un gate marque stale datos por un calendario teórico incorrecto.
+La fecha del nombre del archivo representa un período UTC, no garantiza que el objeto esté disponible inmediatamente al cierre del período:
+- Día UTC actual: §OPEN_PERIOD§, no se consulta ni se clasifica como hueco.
+- Días recientes dentro de un margen configurable: §PENDING_PUBLICATION§; no cuentan como ausencia confirmada. Margen inicial propuesto: 72 horas desde el cierre UTC del día.
+- El README oficial de Binance Public Data indica que los archivos diarios se publican al día siguiente y los mensuales el primer lunes del mes. Por ello, el ZIP mensual de un mes cerrado puede no existir durante varios días al comienzo del mes siguiente. Mantenerlo §PENDING_PUBLICATION§ hasta el primer lunes del mes siguiente más un margen operativo provisional de 24 horas. Este margen no es SLA oficial; verificarlo en varias ejecuciones ([README oficial](https://github.com/binance/binance-public-data)).
+- Para el mes nuevo en curso, usar los ZIP diarios publicados; no duplicar períodos cuando aparezca el mensual.
+- Tras el margen correspondiente, un 404 puede clasificarse §ABSENT_CONFIRMED§ para ese objeto, manteniendo evidencia y permitiendo reconsulta controlada. No confundir 404 con timeout, 429 o 5xx.
+- Cada archivo registra §observed_available_at_utc§; medir así el desfase real de publicación y evitar que el gate marque stale datos por un calendario teórico.
 
 ## 5. Normalización y alineación temporal
 
@@ -194,7 +196,20 @@ Para cada columna de metrics:
 - Un bucket con muestras ausentes conserva el conteo real; no se completa con forward-fill. La última observación puede alinearse a la vela cerrada solo si su timestamp no supera el cierre del bucket y su antigüedad está dentro de la tolerancia fijada. Si no, el campo queda null y el bucket se marca parcial.
 - El agregado 1d es la agregación directa de las muestras 5m del día UTC, no el promedio simple de los tres agregados 4h.
 
-### 5.5 Funding a la rejilla de velas
+### 5.5 Agregación exacta de precios 1h a 4h y 1d
+
+La fuente primaria para klines, mark price, index price y premium index será exclusivamente 1h. Derivar 4h y 1d desde velas 1h usando buckets UTC semiabiertos y alineados a 00:00 UTC:
+- Open: primer `open` de la secuencia.
+- High: máximo de los `high`; Low: mínimo de los `low`.
+- Close: último `close` del bucket.
+- Volumen, quote volume, número de trades y volúmenes taker: suma exacta de las velas 1h constituyentes solo cuando el campo exista y su semántica sea aditiva en esa familia. En mark/index/premium, no inventar volúmenes ni contadores si el CSV no los contiene.
+- Preservar decimales con aritmética decimal, sin conversión intermedia a float. Los timestamps derivados son el open_time UTC del bucket y el close_time consistente con su intervalo.
+
+Un bucket 4h requiere exactamente cuatro velas 1h consecutivas; un bucket 1d requiere 24. Si falta una hora, el agregado queda ausente/DEGRADED: no fabricar OHLC, no sumar un bucket parcial como si estuviera completo y no hacer forward-fill. El día UTC se calcula directamente de sus 24 velas 1h, no desde seis velas 4h.
+
+**Validación contra archivos originales:** descargar, para cada símbolo y familia, una muestra mensual directa 4h y otra 1d (32 ZIPs si existen todas las combinaciones). Comparar agregados derivados con filas fuente de esos mismos períodos: timestamps y OHLC exactos; campos aditivos exactos después de normalizar tipos/precisión. Cualquier discrepancia se guarda por campo/fecha y bloquea esa combinación hasta aclarar redondeo, semántica o diferencias de publicación. Las muestras y sus hashes se conservan en el manifiesto, aunque los ZIP de validación no se conviertan en fuente histórica del dataset final.
+
+### 5.6 Funding a la rejilla de velas
 
 Funding es un evento irregular (no una serie de velas de 5m). Mantener una tabla de eventos sin resamplear y derivar para cada vela 1h/4h/1d:
 - `funding_event_count`;
@@ -208,10 +223,14 @@ No forward-fill la tasa a todas las velas ni asumir que un evento ausente equiva
 
 ### 6.1 Estructura propuesta
 
-Separar los datos de derivados del pipeline Spot:
+Los derivados USDⓈ-M se publicarán en una rama de datos **independiente**: `market-data-futures`. No se utilizará `market-data` ni un subdirectorio dentro de esa rama.
 
-```text
-market-data/
+Motivo operativo: el workflow Spot `Update Binance Spot Market Data` se ejecuta cada hora (minuto 17 UTC), restaura `data/` y `reports/` desde `market-data` y vuelve a publicar esos directorios completos en esa misma rama. Aunque ambos pipelines usaran carpetas distintas dentro del árbol, el mecanismo de publicación Spot puede reemplazar el contenido de `data/` y `reports/`; acoplar USD-M allí crea riesgo de pérdida o carrera. La rama separada desacopla commits, estados y ciclos de publicación.
+
+Estructura raíz de `market-data-futures`:
+
+~~~text
+market-data-futures/
   data/
     futures/
       um/
@@ -226,26 +245,28 @@ market-data/
   reports/
     futures_um_data_status.md
     futures_um_ingestion_summary.json
-```
+  state/
+    usdm_ingestion_checkpoint.json
+~~~
 
-Las rutas finales pueden adaptarse al layout existente de `market-data`, pero deben mantener namespace `futures/um` y no sobrescribir `data/history`, `data/latest.json` ni `data/manifest.json` de Spot.
+Los ZIPs de precio 1h son la fuente primaria; 4h y 1d son datasets derivados. Las muestras 4h/1d se usan para validación y su evidencia se incorpora al manifiesto. Metrics 5m se procesa pero no se publica como CSV crudo en Git (ver `8). El checkpoint persistente se almacena junto con el manifiesto en esta rama para que otra ejecución pueda reanudar aun cuando el runner anterior haya terminado.
 
 ### 6.2 Manifiesto
 
-`data/futures/um/manifest.json` incluye como mínimo:
+`data/futures/um/manifest.json`, en la rama `market-data-futures`, incluye como mínimo:
 - `schema_version`, `pipeline_version`, `generated_at_utc`, `source_host`, `source_repository_readme_revision`, `git_commit`, `run_id`;
 - universo explícito y versionado: los cuatro símbolos spot-like de esta fase, mercado `USD_M`, tipo de contrato y límites temporales observados;
-- por objeto fuente: ruta remota, símbolo, dataset, intervalo, periodo, status HTTP, bytes, `checksum_expected_sha256`, `source_zip_sha256`, `downloaded_at_utc`, estado de validación y versión del parser;
+- por objeto fuente: ruta remota, símbolo, dataset, intervalo, periodo, status HTTP, bytes, `checksum_expected_sha256`, `source_zip_sha256`, `downloaded_at_utc`, estado de validación y versión del parser; marcar `primary_source_interval=1h` y archivar hash/fecha de cada muestra 4h/1d;
 - por dataset derivado: ruta, filas, columnas, primer/último timestamp, unidad fuente, duplicados exactos/conflictivos, huecos, cobertura y SHA-256 del archivo derivado;
 - parámetros de transformación y agregación, incluyendo política de duplicados, buckets UTC, cobertura mínima y tolerancia de publicación;
 - lista de 404, errores HTTP, períodos pendientes, series parciales y decisiones manuales;
 - hashes de los ZIP fuente que permitan reconstruir cada dataset agregado.
 
-Los hashes de los CSV derivados no sustituyen los hashes de ZIP fuente; ambos son obligatorios.
+Los hashes de los CSV derivados no sustituyen los hashes de ZIP fuente; ambos son obligatorios. El manifiesto también identifica el commit de `market-data-futures` que contiene los agregados y el checkpoint asociado.
 
 ### 6.3 Data gate propio
 
-Implementar un gate independiente, por ejemplo `validate_futures_um_manifest`, con salida JSON y estados `CURRENT`, `STALE`, `DEGRADED`, `BLOCKED`. No llamar ni modificar el data gate Spot.
+Implementar un gate independiente, por ejemplo `validate_futures_um_manifest`, con salida JSON y estados `CURRENT`, `STALE`, `DEGRADED`, `BLOCKED`. Lee exclusivamente `market-data-futures/data/futures/um/manifest.json` y los CSV de esa rama. No leer, llamar ni modificar `market-data`, ni reutilizar el data gate Spot.
 
 Bloqueos mínimos:
 - manifiesto ausente/mal formado, hash fuente no verificado o hash derivado incorrecto;
@@ -256,6 +277,36 @@ Bloqueos mínimos:
 - universo/símbolo no declarado o posible mezcla de incarnations de ticker.
 
 El reporte muestra por separado hora actual de evaluación, hora de generación, última vela cerrada por serie, último snapshot metrics, último evento funding, edad en minutos, publicación pendiente, huecos y estado. No heredar `CURRENT` de una etiqueta calculada en la descarga.
+
+### 6.4 Orquestación, reanudación y concurrencia
+
+Esta sección describe el diseño de un futuro workflow de ingesta; **no crea ni modifica workflows** y no autoriza su ejecución.
+
+**Lanzamiento y reanudación**
+- El backfill inicial se lanzará manualmente desde Actions mediante `workflow_dispatch` del futuro workflow `Ingest USD-M Binance Public Data archive`, después de aprobar la implementación.
+- Cada ejecución vuelve a leer `market-data-futures`: hace checkout del código de `main`, obtiene la rama de datos y restaura `data/`, `reports/`, `data/futures/um/manifest.json` y `state/usdm_ingestion_checkpoint.json`.
+- Al terminar el presupuesto o acercarse al deadline, el operador puede volver a ejecutar el mismo workflow. El nuevo job continúa desde el checkpoint; no reinicia el backfill ni repite objetos con estado VERIFIED. Durante el backfill, la reanudación será manual y secuencial. Una programación automática incremental requerirá una decisión posterior.
+- El checkpoint guarda cursor ordenado, objeto actual, objetos pendientes, último objeto completamente verificado, intentos, 404, errores, contadores de peticiones/bytes, `updated_at_utc`, versión del esquema y `run_id` que lo escribió. No guardar secretos ni datos de cuenta.
+
+**Persistencia y commits**
+- El estado duradero reside en la rama Git `market-data-futures`, no en el filesystem efímero del runner ni únicamente en un Actions artifact.
+- Ruta: `state/usdm_ingestion_checkpoint.json`; el estado de cada archivo y los hashes permanecen además en `data/futures/um/manifest.json`.
+- Commit atómico de los CSV agregados nuevos/actualizados, manifiesto, reporte y checkpoint **cada 15 minutos como máximo o cada 400 objetos fuente completamente verificados, lo que ocurra primero**. Hacer también un commit final al cerrar la ejecución si quedan cambios.
+- Solo avanzar el checkpoint dentro del mismo commit que contiene los datos y manifiesto correspondientes. Un objeto parcial, sin SHA correcto o sin parseo válido no avanza el cursor.
+- Si falla el push, no considerar persistido el checkpoint; la próxima ejecución debe comparar el remoto con el último commit confirmado y reconstruir el lote pendiente sin duplicar datos.
+- No persistir ZIPs fuente ni CSV crudos de metrics 5m en Git; mantener hashes y metadatos en el manifiesto. La política de almacenamiento de crudos fuera de Git requiere aprobación aparte.
+
+**Duración y checkpoints**
+- `timeout-minutes` propuesto: 90. Deadline interno: 5.400 segundos. Presupuesto máximo por ejecución: 4.500 peticiones HTTP; la pausa de 1 segundo sigue siendo obligatoria.
+- A 1 petición/segundo, 3.600 peticiones ocupan unos 60 minutos y 4.500 unas 75 minutos, dejando margen hasta los 90 minutos para transferencias, validación y cierre. El job debe parar ordenadamente antes del deadline y persistir el cursor.
+- GitHub documenta un máximo de ejecución de 6 horas por job en runners GitHub-hosted; 90 minutos queda por debajo ([límites de GitHub Actions](https://docs.github.com/en/actions/reference/limits)).
+
+**Concurrencia y aislamiento respecto de Spot**
+- Grupo exclusivo propuesto: `usdm-archive-ingestion`, con `cancel-in-progress: false`. Como máximo una ejecución USD-M puede escribir `market-data-futures` a la vez; no iniciar otro lote hasta que el actual finalice.
+- El workflow Spot actual utiliza el grupo `market-data-update`, corre cada hora al minuto 17 UTC y publica únicamente en `market-data`. USD-M usará `market-data-futures` y un grupo distinto. No comparten branch, checkpoint, manifiesto ni ruta de publicación.
+- La concurrencia de GitHub Actions serializa ejecuciones que comparten el mismo grupo; por eso la separación de nombres y ramas es deliberada ([control de concurrencia](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)).
+- Ambos workflows pueden coincidir en el tiempo sin competir por los datos publicados: Spot restaura/publica `market-data`; USD-M restaura/publica `market-data-futures`. Ambos pueden hacer checkout del código de `main`, pero no modificar esa rama.
+- No crear cron USD-M durante el backfill. Tras completar y validar el histórico, la actualización incremental y su frecuencia se decidirán por separado.
 
 ## 7. Huecos y calidad
 
