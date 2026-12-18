@@ -1,0 +1,348 @@
+# Especificación — Fase 1A: ingesta batch de Binance Public Data USDⓈ-M
+
+**Estado:** propuesta documental; no autoriza ejecución ni ingesta.  
+**Fecha de diseño:** 2026-12-18 UTC.  
+**Fuente:** exclusivamente `https://data.binance.vision`.  
+**Universo de esta fase:** `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `XRPUSDT`.  
+**Alcance:** definir la ingesta histórica batch de precios de contrato, mark, index, premium, métricas y funding. No incluye señales, backtest, scanner, ejecución ni endpoints REST privados.
+
+> Esta especificación reemplaza para la ingesta el universo de muestra del inventario: DAMDUSDT y LITUSDT no forman parte de Fase 1A. XRPUSDT sí. El inventario previo solo verificó seis muestras de checksum y dejó 68/70 extremos sin resolver; por tanto, no acredita todavía cobertura histórica completa de los cuatro símbolos ni de todas las series.
+
+## 1. Principios, alcance y precedencia
+
+1. Solo GET públicos sobre el host exacto `data.binance.vision`; sin credenciales, API keys, endpoints de cuenta, proxies, VPN, hostname regional S3 ni mecanismos para sortear restricciones.
+2. No se usan listados de directorio ni navegador. Las rutas de objetos se construyen con los patrones documentados en el README y helpers oficiales de `binance/binance-public-data`.
+3. Antes de descargar un ZIP, obtener su `.CHECKSUM`; verificar SHA-256 del ZIP completo antes de extraer o procesar.
+4. Los datos crudos son inmutables durante el procesamiento. Cada transformación debe poder reconstruirse desde ZIPs verificados y parámetros versionados.
+5. Un 404 se registra como ausencia observada para ese objeto/fecha, no como cero ni como prueba automática de que el mercado no existía. Errores de red, 403, 429, 5xx, redirecciones rechazadas y timeouts no son ausencias.
+6. No se inventan filas ni se hace forward-fill a través de huecos. Los desfases de publicación se separan de los huecos confirmados.
+7. La Fase 1A no determina el universo completo de contratos. El universo de altcoins y la identidad histórica de contratos deslistados se resolverán en Fase B mediante un colector en una ubicación permitida, si el operador lo aprueba expresamente.
+8. No cambiar la ingesta Spot ni reutilizar su manifiesto/data gate: USDⓈ-M tiene su propio manifiesto, estados, checks y reporte.
+
+## 2. Matriz de datasets y rutas de archivo
+
+### 2.1 Familias incluidas
+
+| Dataset lógico | Periodicidad histórica | Intervalos | Ruta base del archivo | Uso |
+|---|---|---|---|---|
+| Klines de contrato | Mensual para meses completos; diario para el mes UTC en curso | 1h, 4h, 1d | `data/futures/um/{monthly\|daily}/klines/{SYMBOL}/{INTERVAL}/{SYMBOL}-{INTERVAL}-{YYYY-MM[ -DD]}.zip` | OHLCV de contratos |
+| Mark price klines | Mensual para meses completos; diario para mes en curso | 1h, 4h, 1d | `.../{monthly\|daily}/markPriceKlines/{SYMBOL}/{INTERVAL}/...` | OHLCV del precio de marca |
+| Index price klines | Mensual para meses completos; diario para mes en curso | 1h, 4h, 1d | `.../{monthly\|daily}/indexPriceKlines/{SYMBOL}/{INTERVAL}/...` | OHLCV del índice |
+| Premium index klines | Mensual para meses completos; diario para mes en curso | 1h, 4h, 1d | `.../{monthly\|daily}/premiumIndexKlines/{SYMBOL}/{INTERVAL}/...` | OHLCV de premium index |
+| Metrics | Diario, incluido el mes en curso | Snapshot observado de 5 minutos | `data/futures/um/daily/metrics/{SYMBOL}/{SYMBOL}-metrics-{YYYY-MM-DD}.zip` | OI, ratios y taker ratios disponibles en el CSV |
+| Funding rate | Mensual para meses completos; confirmar disponibilidad por sidecar | Evento de funding | `data/futures/um/monthly/fundingRate/{SYMBOL}/{SYMBOL}-fundingRate-{YYYY-MM}.zip` | Tasa y timestamp de funding |
+
+Los nombres anteriores son plantillas; el constructor de rutas debe probarse contra el README/helper vigente antes de implementarse. Para los datasets de precio, las carpetas diarias/mensuales y el segmento de intervalo son parte de la clave. Para metrics y funding se conserva exactamente la convención de nombre indicada por la muestra/inventario.
+
+**Política de selección de archivos:**
+- Meses UTC completamente cerrados: preferir un ZIP mensual por símbolo/dataset/intervalo si el sidecar existe.
+- Mes UTC en curso: usar ZIPs diarios para no volver a descargar/reprocesar el mes completo en cada actualización.
+- Metrics: usar siempre ZIP diario; no se presupone una variante mensual.
+- Funding: usar ZIP mensual mientras exista y su checksum sea verificable. No asumir una variante diaria.
+- Si un ZIP mensual de precios no existe (404 confirmado fuera del margen de publicación), registrar el objeto ausente. Una eventual sustitución por ZIPs diarios históricos requiere un plan explícito de fallback y debe reflejarse en el manifiesto; no cambiar silenciosamente de granularidad.
+- Para el mes en curso, el día UTC actual no se considera faltante: todavía está abierto. El último día elegible depende del margen de publicación descrito en §4.3.
+
+### 2.2 Estimación de peticiones para el backfill
+
+El inventario no resolvió los límites de 68/70 series. No existe todavía una fecha inicial/final demostrada para todas las series. Para presupuestar se usa **solo como escenario aritmético** la ventana de búsqueda del inventario, 2020-01-01 a 2026-12-17 inclusive. No afirma que los cuatro contratos tengan datos desde 2020.
+
+Ventana de referencia:
+- 83 meses completos: 2020-01 a 2026-11.
+- 17 días cerrados del mes actual: 2026-12-01 a 2026-12-17.
+- 2.543 días calendario para metrics: 2020-01-01 a 2026-12-17.
+
+| Grupo | Cálculo | ZIPs estimados |
+|---|---:|---:|
+| Klines + mark + index + premium, mensual, 3 intervalos | 4 símbolos × 4 datasets × 3 intervalos × 83 meses | 3.984 |
+| Klines + mark + index + premium, diario en diciembre | 4 × 4 × 3 × 17 días | 816 |
+| Metrics, diario | 4 símbolos × 2.543 días | 10.172 |
+| Funding, mensual | 4 símbolos × 83 meses | 332 |
+| **Total de objetos ZIP** | | **15.304** |
+
+Cada objeto requiere como mínimo:
+- 1 GET del sidecar `.CHECKSUM`.
+- 1 GET del ZIP, después de validar el sidecar.
+
+Por tanto, el escenario de referencia supone **15.304 GET de checksum + 15.304 GET de ZIP = 30.608 peticiones HTTP**. Los seis ZIPs de inspección ya están incluidos en ese conteo si se eligen entre los objetos del backfill; no deben descargarse por duplicado. No incluye reintentos, descubrimiento de límites, verificaciones de continuidad ni objetos diarios de fallback si algún mensual no existe. El número real se recalculará con los límites observados y las fechas de disponibilidad efectivas.
+
+Fórmula reproducible para otra ventana:
+`N_objetos = 4 × [12 × M_precio + 12 × D_mes_actual + D_metrics + M_funding]`
+donde `M_precio` cuenta meses completos para cada una de las 12 series de precio por símbolo, `D_mes_actual` son días publicados del mes en curso, `D_metrics` son días publicados en el rango, y `M_funding` son meses con funding disponible. Peticiones base = `2 × N_objetos`. Sumar aparte probes de límites/continuidad y reintentos permitidos.
+
+### 2.3 Reparto en ejecuciones
+
+El límite vigente del inventario es 400 solicitudes HTTP totales, incluyendo saltos de redirección, pausa mínima de 1 segundo, timeout por solicitud de 10 segundos y deadline total de 10 minutos. La ingesta no debe elevar esos límites.
+
+- Presupuesto por ejecución: máximo 400 solicitudes; planificar **hasta 180 objetos ZIP por ejecución** (360 GET: checksum + ZIP), dejando 40 solicitudes para probes, manifiesto/controles y margen. Si hay redirecciones, cada salto cuenta y reduce el número de objetos admisible.
+- Una ejecución debe ser reanudable e idempotente. Consultar el manifiesto para saltar solo objetos ya descargados y verificados con el mismo SHA-256; nunca confiar únicamente en la existencia del archivo local.
+- Orden recomendado: por símbolo y dataset, cronológicamente; completar primero 1h de klines y sus datasets paralelos, después 4h/1d, metrics y funding. La prioridad operativa final debe quedar congelada en el plan de ejecución.
+- Guardar cursor/checkpoint por clave de objeto, estado, número de intentos, status HTTP, timestamp y razón. No volver a pedir objetos VERIFIED salvo auditoría explícita.
+- Una ejecución se detiene antes del límite si el deadline restante no permite terminar una descarga/verificación; registrar el trabajo pendiente y no marcar el lote como completo.
+- A 1 GET/segundo, 400 GET ocupan al menos 6 min 40 s, sin contar tiempo de transferencia/procesamiento. El deadline de 10 min deja poco margen; por eso 360 GET por lote es un techo de planificación, no un objetivo obligatorio.
+- El backfill completo del escenario de referencia necesita al menos `ceil(30.608 / 360) = 85` ejecuciones, más las ejecuciones adicionales por descubrimiento, faltantes, reintentos o archivos grandes. El reparto exacto se calcula con el inventario final, no se fija por anticipado.
+
+## 3. Descubrimiento de límites y continuidad
+
+### 3.1 Búsqueda galopante solo sobre 1h
+
+El descubrimiento de inicio/fin se realiza **solo con klines de contrato 1h** para BTCUSDT, ETHUSDT, SOLUSDT y XRPUSDT. No se ejecuta búsqueda de límites independiente para 4h, 1d, mark, index, premium, metrics ni funding. Sus coberturas se registran por separado a partir de los sidecars descargados y de probes puntuales.
+
+Procedimiento por símbolo:
+1. Elegir una fecha ancla 1h cuyo sidecar `.CHECKSUM` responda 200.
+2. Para buscar hacia atrás, probar fechas cada vez más alejadas desde el ancla con saltos 1, 2, 4, 8, 16, 32… días hasta encontrar un 404 fuera del margen de publicación o alcanzar el límite inferior de búsqueda. Para buscar hacia delante, aplicar la misma progresión desde el ancla hacia el presente, sin tratar fechas recientes dentro del margen de publicación como ausencias.
+3. Una vez acotado el intervalo 404/200, hacer búsqueda binaria por día hasta identificar el primer/último día con archivo. El resultado es la primera/última fecha diaria de archivo 1h observada, no el primer/último timestamp de vela del CSV.
+4. Descargar el ZIP diario 1h del primer y último día disponibles y verificar el primer/último open_time de las filas. Si la ruta mensual es la única publicada para el tramo, usar el sidecar mensual para acotar por mes y documentar que la resolución del límite es mensual; no declarar precisión diaria sin un archivo diario comprobable.
+5. Registrar todas las probes, status, fecha, URL, tiempo, y si el resultado se interpretó como PRESENT, ABSENT_CONFIRMED o PENDING_PUBLICATION.
+
+La búsqueda galopante reduce probes en rangos largos, pero la hipótesis de frontera monotónica no demuestra que no haya archivos aislados anteriores o posteriores. Las probes de continuidad y los huecos internos siguen siendo necesarios. Si aparecen datos antes del supuesto inicio o después del supuesto fin, reabrir el límite y recalcularlo.
+
+### 3.2 Cobertura de las otras familias
+
+Para cada serie distinta de klines 1h:
+- registrar la primera y última fecha realmente descargada/verificada, sin heredar automáticamente los límites de 1h;
+- guardar 404, error HTTP, ausencia de sidecar y fecha no consultada como estados distintos;
+- comprobar continuidad con probes deterministas (primer/último objeto, fechas intermedias espaciadas y fechas alrededor de cambios de mes/año);
+- no interpretar unas pocas probes como prueba de continuidad completa. El data gate se basa en el inventario de objetos efectivamente descargados y en el calendario esperado.
+
+## 4. Descarga, integridad y desfases de publicación
+
+### 4.1 Transporte y límites
+
+- Host permitido exacto: `data.binance.vision`, HTTPS.
+- Método: GET solamente. User-Agent estable e identificado como cliente de investigación del repositorio, con versión/contacto del proyecto; no usar un User-Agent de navegador.
+- Máximo 400 solicitudes por ejecución, incluyendo cada salto de redirección.
+- Pausa mínima de 1 segundo entre inicios de solicitudes HTTP.
+- Deadline total de 600 segundos por ejecución; timeout de conexión/lectura por petición según el límite vigente de 10 segundos.
+- Redirecciones solo HTTPS al host exacto permitido; rechazar cualquier cambio de host, downgrade a HTTP o cadena excesiva.
+- Sidecar de checksum: lectura acotada a pocos KB. ZIP: tamaño máximo 20 MiB por objeto mientras ese límite siga vigente. Si un ZIP supera el máximo, registrar `OVERSIZE_BLOCKED`; no elevar el límite automáticamente.
+- No usar listados, UI, Playwright, Chromium, librerías externas, S3 regional, proxy ni VPN.
+- Escribir primero a un temporal; comprobar tamaño y SHA-256; extraer solo tras verificar; luego mover atómicamente al destino.
+
+### 4.2 Verificación de ZIP y contenido
+
+El sidecar contiene el SHA-256 esperado. Comparar contra el hash del ZIP descargado byte a byte. Estados mínimos: `CHECKSUM_OK`, `CHECKSUM_MISMATCH`, `SIDECAR_MISSING_404`, `ZIP_MISSING_404`, `HTTP_ERROR`, `OVERSIZE_BLOCKED`, `ZIP_INVALID`, `CSV_SCHEMA_UNKNOWN`.
+
+El manifiesto guarda la URL exacta, nombre de objeto, checksum esperado, SHA-256 observado, bytes, timestamps de petición/descarga, status HTTP, versión del parser y hash del archivo agregado resultante. Nunca registrar `CHECKSUM_OK` si no se compararon ambos hashes.
+
+### 4.3 Desfase de publicación
+
+La fecha del nombre del archivo representa un período UTC, no garantiza que el objeto esté disponible inmediatamente al cierre del período. Se aplican estas reglas:
+- Día UTC actual: `OPEN_PERIOD`, no se consulta ni se clasifica como hueco.
+- Días recientes dentro de un margen configurable de publicación: `PENDING_PUBLICATION`; no cuentan como ausencia confirmada.
+- Mes recién cerrado: el ZIP mensual permanece `PENDING_PUBLICATION` durante el margen configurado; durante ese margen se puede continuar usando los ZIPs diarios ya publicados del mes nuevo, sin duplicar períodos.
+- El margen inicial será conservador y configurable (propuesta: 72 horas para diarios y 96 horas para mensuales), pero **no es un SLA publicado por Binance**. Se debe validar empíricamente con timestamps de disponibilidad de varias ejecuciones y ajustarlo antes de considerarlo una regla estable.
+- Tras el margen, un 404 puede clasificarse `ABSENT_CONFIRMED` para ese objeto, manteniendo la evidencia y permitiendo reconsulta controlada. No confundir 404 con timeout, 429 o 5xx.
+- Cada archivo registra `observed_available_at_utc`; esto permite medir la demora real de publicación y evitar que un gate marque stale datos por un calendario teórico incorrecto.
+
+## 5. Normalización y alineación temporal
+
+### 5.1 Encabezados y esquemas
+
+No asumir que todos los CSV traen cabecera. El parser:
+1. inspecciona la primera fila y determina si es header mediante nombres reconocidos y anchura esperada;
+2. para klines de 12 campos aplica los nombres posicionales documentados por Binance Public Data;
+3. para métricas y funding usa encabezados observados cuando existan; si no existen, solo aplica un mapeo posicional después de contrastar anchura y semántica con la muestra y documentación oficial;
+4. si la anchura, orden o tipo no coincide, marca `SCHEMA_MISMATCH` y bloquea ese dataset. No inventa nombres de columnas.
+
+Nombres canónicos para klines de 12 campos: `open_time`, `open`, `high`, `low`, `close`, `volume`, `close_time`, `quote_asset_volume`, `number_of_trades`, `taker_buy_base_asset_volume`, `taker_buy_quote_asset_volume`, `ignore`. Conservar el valor original de `ignore` solo en la capa de auditoría si se necesita; no usarlo como feature.
+
+Para metrics, la muestra observada contiene 8 columnas: `create_time`, `symbol`, `sum_open_interest`, `sum_open_interest_value`, `count_toptrader_long_short_ratio`, `sum_toptrader_long_short_ratio`, `count_long_short_ratio`, `sum_taker_long_short_vol_ratio`. Estas columnas son el esquema observado del ZIP de muestra, no garantía contractual para todos los períodos. Conservar nombres y tipos observados; columnas top-trader se mantienen como datos, pero su uso analítico queda fuera del alcance de esta especificación.
+
+Funding mostró 3 columnas en el ZIP inspeccionado. El parser debe registrar el header exacto, orden, tipos y unidades observadas; no fijar nombres por intuición. Antes de habilitar normalización, confirmar el mapeo contra el README/helper o una muestra documentada. Si no se confirma, conservar como columnas posicionales y marcar semántica `UNCONFIRMED`.
+
+### 5.2 Unidades de tiempo
+
+- Normalizar internamente todos los timestamps a UTC.
+- En los CSV de klines, los timestamps posicionales de Binance se interpretan como Unix epoch en milisegundos; preservar también el entero original.
+- Metrics: `create_time` se convierte según la unidad observada y validada (la muestra debe comprobarse por magnitud y orden temporal); guardar `source_timestamp_unit`. No inferir segundos/milisegundos solo por el nombre.
+- Funding: mantener el timestamp exacto del evento en su unidad fuente y normalizarlo a UTC después de validar la unidad.
+- Rechazar timestamps fuera de rango, no monotónicos tras ordenar, NaN/inf en campos que deberían ser numéricos y cambios de unidad dentro de un mismo archivo.
+- Guardar tanto `event_time_utc` como `event_time_ms` canónico, además del valor/unidad original para auditoría.
+
+### 5.3 Deduplicación de metrics y caso de 576 filas
+
+La muestra `metrics` de 2020-11-13 contiene 576 filas y se observó una fila duplicada al inicio. No eliminar la primera fila ni asumir que 576 es el tamaño correcto del día: 576 es compatible con 48 horas a 5 minutos, y el duplicado observado exige validar el rango temporal real del archivo.
+
+Detección y tratamiento:
+- Clave candidata: `(symbol, create_time)`, una vez normalizada la unidad temporal. La clave se valida con el contenido y no se considera suficiente si el proveedor reutiliza timestamps para snapshots distintos.
+- Duplicado exacto: misma clave y todos los campos de negocio iguales. Mantener una sola fila y registrar `duplicate_exact_count`, claves afectadas y hash del conjunto antes/después.
+- Duplicado conflictivo: misma clave con cualquier valor distinto. No elegir arbitrariamente “primero” o “último”; guardar las filas conflictivas en cuarentena, marcar `CONFLICTING_DUPLICATE` y bloquear la serie hasta resolver la semántica.
+- Repetición al comienzo del archivo: comparar primera fila y fila siguiente, pero ejecutar la deduplicación por clave sobre todo el archivo, no solo sobre las dos primeras filas.
+- Comprobar número de timestamps únicos, delta entre timestamps, rango [min,max], duplicados exactos/conflictivos, y si las 576 filas cubren 48h o un rango distinto. Comparar contra días adyacentes para detectar ventanas solapadas o una convención de fecha de archivo distinta de la fecha de `create_time`.
+- El ZIP/CSV original y su hash se conservan como evidencia; la tabla deduplicada es derivada y no sustituye al crudo.
+
+### 5.4 Agregación de metrics de 5m a 1h/4h/1d
+
+Usar buckets UTC semiabiertos `[bucket_open, bucket_close)`, alineados al reloj UTC. No mezclar muestras que caen en el bucket siguiente.
+
+Para cada columna de metrics:
+- `sum_open_interest`, `sum_open_interest_value` y ratios: producir `last` (último snapshot válido dentro del bucket), `mean` y `sample_count`. El valor `last` es el valor canónico de alineación con la vela; mean es diagnóstico, no reemplaza al último snapshot.
+- Para `sum_taker_long_short_vol_ratio` y ratios similares, aplicar el mismo esquema last/mean sin reinterpretar ratio como volumen.
+- Añadir `first_event_time`, `last_event_time`, `sample_count`, `expected_sample_count` (12 para 1h, 48 para 4h, 288 para 1d) y `coverage_fraction`.
+- Un bucket con muestras ausentes conserva el conteo real; no se completa con forward-fill. La última observación puede alinearse a la vela cerrada solo si su timestamp no supera el cierre del bucket y su antigüedad está dentro de la tolerancia fijada. Si no, el campo queda null y el bucket se marca parcial.
+- El agregado 1d es la agregación directa de las muestras 5m del día UTC, no el promedio simple de los tres agregados 4h.
+
+### 5.5 Funding a la rejilla de velas
+
+Funding es un evento irregular (no una serie de velas de 5m). Mantener una tabla de eventos sin resamplear y derivar para cada vela 1h/4h/1d:
+- `funding_event_count`;
+- `funding_rate_last` y `funding_rate_mean` de eventos cuyo timestamp pertenece al bucket;
+- `funding_rate_sum_simple` como suma aritmética descriptiva de tasas dentro del bucket, claramente etiquetada como aproximación y no como retorno compuesto;
+- `last_funding_event_time` y `next_event_unknown` (no inferir el próximo evento si el dataset no lo contiene).
+
+No forward-fill la tasa a todas las velas ni asumir que un evento ausente equivale a funding cero. Una vela sin evento se representa con `funding_event_count=0` y tasa null. Si se requiere una feature “último funding conocido”, crearla aparte con edad explícita y límite de antigüedad; no ocultar ese carry-forward en el dataset base.
+
+## 6. Datasets, manifiesto y data gate USDⓈ-M
+
+### 6.1 Estructura propuesta
+
+Separar los datos de derivados del pipeline Spot:
+
+```text
+market-data/
+  data/
+    futures/
+      um/
+        klines/{1h,4h,1d}/{SYMBOL}.csv
+        mark_price_klines/{1h,4h,1d}/{SYMBOL}.csv
+        index_price_klines/{1h,4h,1d}/{SYMBOL}.csv
+        premium_index_klines/{1h,4h,1d}/{SYMBOL}.csv
+        metrics/{5m,1h,4h,1d}/{SYMBOL}.csv
+        funding_rate/events/{SYMBOL}.csv
+        funding_rate/{1h,4h,1d}/{SYMBOL}.csv
+        manifest.json
+  reports/
+    futures_um_data_status.md
+    futures_um_ingestion_summary.json
+```
+
+Las rutas finales pueden adaptarse al layout existente de `market-data`, pero deben mantener namespace `futures/um` y no sobrescribir `data/history`, `data/latest.json` ni `data/manifest.json` de Spot.
+
+### 6.2 Manifiesto
+
+`data/futures/um/manifest.json` incluye como mínimo:
+- `schema_version`, `pipeline_version`, `generated_at_utc`, `source_host`, `source_repository_readme_revision`, `git_commit`, `run_id`;
+- universo explícito y versionado: los cuatro símbolos spot-like de esta fase, mercado `USD_M`, tipo de contrato y límites temporales observados;
+- por objeto fuente: ruta remota, símbolo, dataset, intervalo, periodo, status HTTP, bytes, `checksum_expected_sha256`, `source_zip_sha256`, `downloaded_at_utc`, estado de validación y versión del parser;
+- por dataset derivado: ruta, filas, columnas, primer/último timestamp, unidad fuente, duplicados exactos/conflictivos, huecos, cobertura y SHA-256 del archivo derivado;
+- parámetros de transformación y agregación, incluyendo política de duplicados, buckets UTC, cobertura mínima y tolerancia de publicación;
+- lista de 404, errores HTTP, períodos pendientes, series parciales y decisiones manuales;
+- hashes de los ZIP fuente que permitan reconstruir cada dataset agregado.
+
+Los hashes de los CSV derivados no sustituyen los hashes de ZIP fuente; ambos son obligatorios.
+
+### 6.3 Data gate propio
+
+Implementar un gate independiente, por ejemplo `validate_futures_um_manifest`, con salida JSON y estados `CURRENT`, `STALE`, `DEGRADED`, `BLOCKED`. No llamar ni modificar el data gate Spot.
+
+Bloqueos mínimos:
+- manifiesto ausente/mal formado, hash fuente no verificado o hash derivado incorrecto;
+- checksum mismatch, schema mismatch o duplicados conflictivos sin resolver;
+- timestamp inválido, unidades ambiguas, datos futuros o serie desordenada;
+- huecos no clasificados o cobertura inferior al umbral requerido para el uso;
+- antigüedad excedida frente al reloj de evaluación, calculada desde el último dato cerrado/publicado y no solo desde `generated_at_utc`;
+- universo/símbolo no declarado o posible mezcla de incarnations de ticker.
+
+El reporte muestra por separado hora actual de evaluación, hora de generación, última vela cerrada por serie, último snapshot metrics, último evento funding, edad en minutos, publicación pendiente, huecos y estado. No heredar `CURRENT` de una etiqueta calculada en la descarga.
+
+## 7. Huecos y calidad
+
+Estados de cobertura por objeto/intervalo:
+- `PRESENT_VERIFIED`: sidecar y ZIP descargados, SHA coincide, CSV válido.
+- `ABSENT_CONFIRMED`: 404 tras el margen de publicación; no implica que el mercado no existiera.
+- `PENDING_PUBLICATION`: período reciente dentro del margen.
+- `NOT_PROBED`: aún no consultado.
+- `HTTP_ERROR`: error distinto de 404.
+- `SCHEMA_MISMATCH`, `CHECKSUM_MISMATCH`, `DUPLICATE_CONFLICT`, `OVERSIZE_BLOCKED`.
+
+Política:
+- Nunca sintetizar velas ni rellenar precios.
+- No convertir funding ausente en cero.
+- Mantener huecos explícitos con inicio/fin, duración, series afectadas y causa conocida/desconocida.
+- Si una familia de precios tiene hueco, no combinarla con la rejilla de otra familia como si fueran observaciones sincronizadas.
+- Los huecos de metrics se reflejan en `coverage_fraction`; no se interpolan snapshots.
+- Los períodos que caen dentro del margen de publicación quedan pendientes, no degradados por ausencia.
+- Un evento de interrupción de mercado solo se etiqueta como conocido con evidencia verificable; no reutilizar automáticamente los eventos Spot para USDⓈ-M.
+
+## 8. Persistencia en Git y tamaño estimado
+
+**Guardar en Git, rama `market-data`:**
+- OHLCV agregados 1h/4h/1d de klines, mark, index y premium;
+- metrics agregadas 1h/4h/1d;
+- funding events normalizados y sus agregados 1h/4h/1d;
+- manifiesto, resúmenes de cobertura, calidad y hashes de ZIP fuente;
+- muestras pequeñas de auditoría solo si no contienen datos redundantes.
+
+**No guardar en Git:**
+- ZIP originales completos;
+- CSV crudos de metrics 5m;
+- temporales, cachés de descarga, checkpoints efímeros ni archivos superiores al límite;
+- credenciales (no se necesitan).
+
+Los CSV crudos de metrics 5m son reconstruibles desde los ZIPs archivados y sus SHA-256, pero si se requiere reproducibilidad byte a byte, los ZIP originales deben conservarse fuera de Git en almacenamiento de artefactos aprobado; esta especificación no autoriza crear ese storage. Si no se conservan, el repositorio registra hash y URL, pero no garantiza que Binance mantenga el archivo indefinidamente.
+
+**Estimación de tamaño:** para 2020-01 a 2026-12, cuatro símbolos y el esquema descrito, los agregados de precio (cuatro familias × tres intervalos), metrics (tres rejillas) y funding pueden ocupar aproximadamente **100–250 MB de CSV sin comprimir**. Es una estimación de orden de magnitud, no medida: depende del rango real, columnas finales, precisión decimal y huecos. Los crudos de metrics 5m pueden sumar varios millones de filas (aprox. 2,9 millones para 4 símbolos × 2.543 días × 288 muestras/día antes de deduplicar); se excluyen deliberadamente de Git. Medir tamaño real tras un piloto de un símbolo/mes y revisar el crecimiento de la rama antes de ampliar.
+
+## 9. Tramo reciente no cubierto por el archivo
+
+El archivo batch no debe suponerse completo hasta el instante actual. La cobertura termina en la última fecha/vela efectivamente publicada y verificada.
+
+La propuesta para rellenar el tramo reciente es una fase separada:
+1. Fase B evaluará un colector USDⓈ-M en una ubicación permitida, sujeto a confirmación legal/regional, límites oficiales y aprobación expresa del operador.
+2. El colector no se ejecuta desde GitHub-hosted contra `fapi.binance.com`; el diagnóstico de este proyecto obtuvo HTTP 451 y la especificación vigente lo clasifica como no utilizable desde ese entorno.
+3. El colector futuro deberá publicar snapshots/velas/eventos con timestamp de evento y captura, deduplicación, control de reloj, reintentos acotados y trazabilidad equivalente a los ZIP históricos.
+4. Durante el solapamiento, comparar datos batch y recientes en ventanas coincidentes; validar diferencias de OHLC, timestamps, funding y métricas antes de unirlos.
+5. El punto de corte se registra por dataset/símbolo. No interpolar el intervalo entre última fila batch y primera fila del colector.
+6. No iniciar colector, runner, storage, polling ni workflow nuevo como parte de este documento.
+
+## 10. Universo, tickers reutilizados y contratos deslistados
+
+Fase 1A cubre únicamente BTCUSDT, ETHUSDT, SOLUSDT y XRPUSDT. **El universo de altcoins y los contratos deslistados quedan pendientes de Fase B**: el inventario por nombre de símbolo no descubre por sí mismo contratos que no estén en la muestra ni permite reconstruir su identidad histórica.
+
+**Advertencia LITUSDT:** el ticker se ha reutilizado para incarnations distintas. Un path que contiene solo `LITUSDT` no identifica de forma inequívoca el contrato histórico. No unir series LITUSDT antiguas y nuevas solo por símbolo. Cualquier inclusión futura requiere identificador de contrato/incarnation, fechas de listado/settlement, fuente verificable y separación de segmentos. LITUSDT no pertenece al universo de Fase 1A.
+
+DAMDUSDT tampoco forma parte del alcance de ingesta Fase 1A. El resultado inconcluyente del inventario por anclas fuera de rango no debe interpretarse como disponibilidad ni como ausencia.
+
+## 11. Tests y criterios de aceptación
+
+### 11.1 Tests unitarios requeridos
+
+1. Constructor de rutas para monthly/daily klines, mark, index, premium; metrics diario y funding mensual; cuatro símbolos exactos.
+2. Validación de host, HTTPS, redirecciones, User-Agent y rechazo de destinos externos.
+3. Contador global de solicitudes incluyendo redirecciones; pausa ≥1s; tope 400; deadline 600s; timeout individual.
+4. Parser de sidecar, SHA-256 del ZIP, ZIP corrupto, ZIP mayor de 20 MiB y CSV ausente.
+5. CSV con/sin encabezado; mapeo posicional klines 12 columnas; mismatch de anchura/tipos.
+6. Normalización de timestamps ms/segundos, UTC, orden, duplicados y timestamps inválidos.
+7. Metrics 576 filas con una fila duplicada inicial: dedup exacta por clave/contenido, conteos 576→575 si y solo si se confirma una repetición exacta, y prueba de duplicado conflictivo que bloquea.
+8. Agregación 5m→1h/4h/1d: 12/48/288 observaciones esperadas, buckets incompletos, último valor, media y cobertura sin forward-fill.
+9. Funding: eventos irregulares, cero eventos en bucket, múltiples eventos y agregados sin inventar tasa cero.
+10. Búsqueda galopante y refinamiento binario sobre 1h, límites exactos, frontera fuera del scope, gaps internos y margen de publicación.
+11. Reanudación idempotente, checkpoints y no redescarga de objetos VERIFIED.
+12. Manifiesto: hashes fuente/derivado, timestamps, versión, cobertura, huecos, estado de publicación y data gate separado del Spot.
+13. Universo restringido a BTC/ETH/SOL/XRP y test que impida incluir DAMD/LIT por accidente.
+
+### 11.2 Criterios de aceptación del piloto y del backfill
+
+- Piloto de un símbolo y un mes por cada familia antes de iniciar backfill completo.
+- Cada ZIP descargado tiene sidecar 200, SHA-256 coincidente, CSV parseable y esquema documentado.
+- Los 4 símbolos y todas las series requeridas tienen cobertura/fechas/estados explícitos; los límites no descubiertos quedan null/incompletos, nunca estimados.
+- Las métricas de 2020-11-13 explican las 576 filas y el duplicado mediante evidencia de timestamps/valores; se conserva el ZIP fuente y el conteo antes/después.
+- Las series 5m agregadas conservan sample_count, expected_sample_count y coverage_fraction; no hay forward-fill.
+- Funding conserva cada evento y no rellena buckets vacíos con cero.
+- El manifiesto verifica los hashes fuente y derivados y el data gate USDⓈ-M falla de forma cerrada ante degradación.
+- El backfill se puede reanudar sin duplicar ni descargar de nuevo objetos verificados.
+- El resumen de ejecución reporta peticiones, bytes, duración, límites, errores, pendientes, huecos y tamaño en Git.
+- No se altera Spot, no se modifica estrategia/riesgo, no se ejecutan órdenes ni workflows no autorizados.
+
+## 12. Decisiones pendientes antes de implementar
+
+1. Confirmar el patrón exacto de archivo mensual/diario para cada familia contra el README/helper vigente y fijarlo con pruebas de rutas.
+2. Confirmar semántica/columnas de funding y unidad temporal de metrics en más de una fecha.
+3. Determinar si ZIP mensual supera 20 MiB para algún símbolo/intervalo; si ocurre, decidir partición por archivos diarios o un límite alternativo mediante autorización expresa.
+4. Validar empíricamente los márgenes iniciales de publicación 72h/96h; no son SLA oficial.
+5. Medir tamaño real de CSV agregados en el piloto.
+6. Aprobar por separado cualquier almacenamiento externo para ZIP originales y la Fase B del colector reciente/universo ampliado.
+
+---
+
+**Regla de cierre:** esta especificación define un diseño, no una autorización para ejecutarlo. La ingesta completa, cambios de workflows, colector en vivo, storage, expansión del universo y cualquier uso operativo requieren revisión y aprobación separadas del operador.
