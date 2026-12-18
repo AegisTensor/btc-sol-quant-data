@@ -4,7 +4,7 @@
 **Verificación documental:** 2026-12-18 UTC (18/12/2026, hora de Argentina).  
 **Alcance:** evaluar y catalogar archivos históricos públicos oficiales de Binance USDⓈ-M Futures. No define señales, estrategias, costes de ejecución, parámetros de riesgo, tamaños de posición ni apalancamiento.
 
-> **Límite vigente:** además del diagnóstico manual ya ejecutado, solo está autorizado el workflow `.github/workflows/inventory-usdm-public-data.yml`, exclusivamente `workflow_dispatch`, para inventariar prefijos y comprobar un archivo representativo por dataset lógico. No está autorizada la ingesta histórica completa, un colector, polling continuo, scanner, backtester, runner propio, almacenamiento externo ni ningún otro trabajo de Fase 1. Este PR no ejecuta ninguno de los workflows.
+> **Límite vigente:** además del diagnóstico manual ya ejecutado, solo está autorizado el workflow `.github/workflows/inventory-usdm-public-data.yml`, exclusivamente `workflow_dispatch`, para comprobar sidecars `.CHECKSUM` de rutas de archivo documentadas y verificar como máximo un ZIP por familia lógica. No usa listados ni automatización de interfaz. No está autorizada la ingesta histórica completa, un colector, polling continuo, scanner, backtester, runner propio, almacenamiento externo ni ningún otro trabajo de Fase 1. Este PR no ejecuta ninguno de los workflows.
 
 ## 1. Objetivo y principios
 
@@ -76,9 +76,13 @@ El issue #495 contiene una ruta mensual observada para fundingRate y checksums c
 
 La especificación REST USD-M publica estructuras de 12 posiciones para klines, mark-price, index-price y premium-index klines. La interpretación de columnas del archivo se contrastará con los esquemas REST oficiales, y el artefacto debe indicar si el CSV contiene cabecera o si los nombres son mapeos posicionales documentados. En caso de mismatch entre cantidad de campos, cabecera y esquema, marcar SCHEMA_MISMATCH y no inventar un mapeo.
 
-El nuevo workflow manual .github/workflows/inventory-usdm-public-data.yml inspeccionará solo metadatos de la página oficial y verificará exactamente un ZIP representativo por cada una de seis familias lógicas (metrics, fundingRate, klines, markPriceKlines, indexPriceKlines y premiumIndexKlines). Para las cuatro familias de klines, la muestra de checksum se toma del prefijo 1h; los prefijos 1h/4h/1d se listan todos. No descargará históricos completos, no se conectará a Futures REST y no escribirá datasets en Git.
+El workflow manual `.github/workflows/inventory-usdm-public-data.yml` comprobará directamente en `data.binance.vision` los sidecars `.CHECKSUM` de las rutas de objeto. El patrón sigue el README y los helpers oficiales: `data/futures/um/{daily|monthly}/{dataset}/{SYMBOL}/...`; las familias de klines añaden `/{INTERVAL}/`. Para archivos diarios usa `{SYMBOL}-{INTERVAL}-{YYYY-MM-DD}.zip.CHECKSUM`, para métricas `{SYMBOL}-metrics-{YYYY-MM-DD}.zip.CHECKSUM`, y para funding mensual `{SYMBOL}-fundingRate-{YYYY-MM}.zip.CHECKSUM`. El inventario no construye un catálogo de todos los contratos ni realiza listados de directorio.
 
-**Restricción de listado:** el colaborador del repositorio oficial indicó que el hostname S3 regional s3-ap-northeast-1.amazonaws.com/data.binance.vision no es un endpoint Binance Vision soportado; indicó utilizar únicamente data.binance.vision y las rutas que lista. También advirtió que el acceso automatizado debe respetar los términos/rate limits y no intentar eludir límites ni degradar el servicio. Por tanto, el workflow usará la interfaz pública de data.binance.vision/?prefix=... de forma secuencial, con límites de páginas y sin acceso directo a S3. Si la página cambia o no puede listarse, se registrará LISTING_UNAVAILABLE/incompleto; nunca se interpretará un fallo de parser como dataset vacío.
+La matriz contiene BTCUSDT, ETHUSDT, SOLUSDT, DAMDUSDT y LITUSDT; las combinaciones son klines, markPriceKlines, indexPriceKlines y premiumIndexKlines en 1h/4h/1d, metrics diario y fundingRate mensual. Se prueban fechas ancla y se completan los límites mediante búsqueda binaria. Cada solicitud queda registrada, incluidos los HTTP 404 y fechas ausentes. La búsqueda se limita a la ventana declarada desde 2020-01-01; los límites que no se puedan cerrar dentro del presupuesto se marcan incompletos, nunca como fechas exactas. Las fechas de muestreo ayudan a detectar discontinuidades, pero una muestra no prueba continuidad diaria completa.
+
+Se verifica como máximo un ZIP por cada una de seis familias lógicas (metrics, fundingRate, klines, markPriceKlines, indexPriceKlines y premiumIndexKlines); las familias de klines usan 1h para el ZIP de muestra. Solo se descarga tras obtener su sidecar, con tamaño máximo de 20 MiB. El ZIP se comprueba con SHA-256 y se inspeccionan cabecera/columnas, resolución observada y hasta tres filas de ejemplo. El resto de observaciones proviene únicamente de los sidecars pequeños; no se descargan históricos completos, no se llama a Futures REST y no se escriben datasets en Git.
+
+**Transporte y límites:** solo HTTP GET a `https://data.binance.vision`, con User-Agent identificado, como máximo 400 solicitudes contando saltos de redirección, pausa mínima de 1 segundo entre solicitudes, timeout por solicitud de 10 segundos y deadline global de 10 minutos. Las redirecciones se siguen únicamente si permanecen en HTTPS y en el host exacto `data.binance.vision`; cualquier otro destino se rechaza. El script usa exclusivamente la biblioteca estándar de Python. No utiliza Playwright, Chromium, dependencias pip, interfaz web, listados, hostname S3 regional, proxies ni VPN.
 
 El contrato reciente de muestra será DAMDUSDT, anunciado por Binance para lanzamiento el 2026-12-08. LITUSDT se incluye únicamente como ejemplo de ticker reutilizado: el issue #495 describe el settlement del antiguo perpetuo Litentry y una nueva incarnation posterior con el mismo símbolo. La ruta por símbolo no permite distinguir ambas incarnations por sí sola; el inventario debe conservar esa limitación y no mezclar series sin identidad/fechas verificadas.
 
@@ -137,29 +141,34 @@ Para fundingRate, #495 contiene una ruta mensual observada y checksums comprobad
 
 La especificación del REST USD-M publica estructuras de 12 posiciones para klines, mark-price, index-price y premium-index klines. La interpretación de columnas del archivo se contrastará con los esquemas REST oficiales, y el artefacto debe indicar si el archivo CSV contiene cabecera o si los nombres son mapeos posicionales documentados. En caso de mismatch entre cantidad de campos, cabecera y esquema, marcar SCHEMA_MISMATCH y no inventar un mapeo.
 
-### 3.2 Inventario manual del archivo público (no es un colector)
+### 3.2 Inventario manual por comprobación directa de objetos (no es un colector)
 
-El workflow .github/workflows/inventory-usdm-public-data.yml está autorizado como trabajo de solo lectura y solo manual. Inspecciona prefijos de la web oficial para:
-- BTCUSDT y SOLUSDT;
+El workflow `.github/workflows/inventory-usdm-public-data.yml` queda autorizado como trabajo de solo lectura y exclusivamente manual (`workflow_dispatch`). Usa únicamente Python estándar y peticiones GET directas a `data.binance.vision`. No usa Playwright, Chromium, un navegador, listados de directorio ni la interfaz web.
+
+El universo de muestra conserva cinco símbolos:
+- BTCUSDT y ETHUSDT como activos principales;
+- SOLUSDT como altcoin líquida;
 - DAMDUSDT como contrato reciente (anunciado para 2026-12-08);
-- LITUSDT como ticker reutilizado que sirve para probar la cautela con históricos deslistados, sin tratarlo como identificador inmutable del antiguo contrato.
+- LITUSDT como ticker reutilizado; no se debe considerar identificador inmutable del contrato histórico.
 
-Por símbolo inspecciona daily/metrics, daily/monthly/fundingRate y los prefijos daily/monthly/{klines,markPriceKlines,indexPriceKlines,premiumIndexKlines}/{symbol}/{interval}/. Registra por prefijo:
-- estado HTTP/listado y si la paginación parece completa;
-- cantidad de ZIP listados, primer/último nombre observado y período (daily/monthly);
-- intervalo nominal del prefijo y, cuando una muestra permite extraer timestamps, resolución observada y número de filas de muestra.
+Por símbolo comprueba los sidecars `.CHECKSUM` de:
+- klines, markPriceKlines, indexPriceKlines y premiumIndexKlines en 1h, 4h y 1d;
+- metrics diario;
+- fundingRate mensual.
 
-Para cada una de seis familias lógicas (metrics, fundingRate, klines, markPriceKlines, indexPriceKlines y premiumIndexKlines) escoge exactamente un ZIP representativo de un símbolo disponible; para las cuatro familias de klines usa 1h para la comprobación. Lee su sidecar CHECKSUM, descarga solo ese ZIP representativo con límite de tamaño y calcula SHA-256. No descarga la historia completa. Registra checksum esperado/observado, tamaño, cabecera/columnas, cantidad de campos, nombre de la columna temporal, delta mediano observado y errores. Si no hay un objeto representativo, el resultado es NOT_FOUND_IN_LISTING o LISTING_UNAVAILABLE según la evidencia; un fallo del sitio no se interpreta como ausencia del dataset.
+Las rutas y nombres de archivo se construyen con el patrón de los helpers oficiales del README: `data/futures/um/{daily|monthly}/{dataset}/{SYMBOL}/{INTERVAL?}/{filename}.zip.CHECKSUM`. Para cada serie se registran las fechas ancla consultadas, las fechas faltantes y todos los HTTP 404. Sobre las fechas disponibles se aplica búsqueda binaria para estimar la primera y última fecha dentro del alcance del archivo; si el presupuesto o el tiempo impiden cerrar un extremo, el estado se marca incompleto y no se publica una fecha exacta. La búsqueda parte de 2020-01-01, que es la ventana declarada por los helpers oficiales; no demuestra inexistencia de archivos anteriores. Unas fechas ancla y los puntos intermedios comprobados ayudan a señalar gaps, pero no equivalen a certificar continuidad completa.
 
-El script visita únicamente data.binance.vision; no usa el endpoint S3 regional no soportado. Las peticiones son secuenciales, con pausa, timeout, máximo de páginas y un límite global. Si alcanza un límite, reporta listing_complete=false y el número de páginas/objetos observados; no presenta un recuento parcial como total exacto.
+El script descarga como máximo un ZIP por familia lógica (seis en total): metrics, fundingRate y las cuatro familias de klines, usando 1h para estas últimas. El ZIP debe tener un sidecar válido, no exceder 20 MiB y superar SHA-256. Se documentan cabecera, columnas observadas o mapeo posicional respaldado por README, resolución temporal derivada de timestamps y hasta tres filas de muestra. La descarga se limita a esas seis muestras; no hay backfill histórico.
 
-El workflow entrega diagnostics/usdm-public-data-inventory.json como artefacto (retención 30 días). Es un inventario exploratorio, no un snapshot de mercado ni un dataset listo para backtest. **No se ejecuta desde el PR; el operador decidirá cuándo lanzarlo manualmente.**
+Límites globales: máximo 400 solicitudes HTTP incluyendo redirecciones; pausa mínima de 1 segundo entre solicitudes; timeout de 10 segundos por solicitud y 10 minutos de tiempo total; User-Agent identificado; solo HTTPS y host exacto `data.binance.vision` para redirecciones. El archivo JSON registra solicitudes usadas, errores, 404, límites de búsqueda incompletos y resultados de checksum. El workflow conserva el artefacto `diagnostics/usdm-public-data-inventory.json` por 30 días. **No se ejecuta desde el PR; el operador decidirá cuándo lanzarlo manualmente.**
+
+Este inventario no obtiene el universo completo de contratos. El universo vigente y sus metadatos se obtendrán más adelante mediante un colector desde una ubicación permitida, como decisión de la Fase B. Esa fase requiere una propuesta y aprobación expresa separadas; no se crea ni se ejecuta ningún colector en este PR.
 
 ## 4. Universo del scanner y sesgo de supervivencia
 
 ### 4.1 Construcción del universo vigente
 
-Obtener el inventario vigente desde GET /fapi/v1/exchangeInfo y mantener **todo el universo de contratos perpetuos USDT activos** como universo base de observación:
+En una eventual Fase B, y solo tras aprobación expresa, obtener el inventario vigente mediante un colector que opere desde una ubicación permitida (la fuente y el método se decidirán entonces). Mantener **todo el universo de contratos perpetuos USDT activos** como universo base de observación. Este paso no forma parte del inventario batch ni de este PR:
 
 - contractType == PERPETUAL
 - quoteAsset == USDT y marginAsset == USDT
