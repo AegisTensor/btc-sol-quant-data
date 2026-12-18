@@ -94,7 +94,7 @@ class UsdmPublicArchiveInventoryTests(unittest.TestCase):
         )
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("BTCUSDT-fundingRate-2026-06.zip", payload)
+            archive.writestr("BTCUSDT-fundingRate-2026-06.csv", payload)
         result = inventory.inspect_csv_sample(buffer.getvalue(), "fundingRate")
         self.assertEqual(result["inspection_status"], "OK")
         self.assertTrue(result["header_present"])
