@@ -31,11 +31,13 @@ USER_AGENT = "QuantLab-USD-M-public-data-inventory/1.0"
 LIST_DELAY_SECONDS = 1.5
 MAX_PAGES_PER_PREFIX = 4
 MAX_TOTAL_PAGES = 180
-MAX_TOTAL_RUNTIME_SECONDS = 8 * 60
+MAX_TOTAL_RUNTIME_SECONDS = 5 * 60
 MAX_ARCHIVE_BYTES = 20 * 1024 * 1024
 MAX_CHECKSUM_BYTES = 32 * 1024
 MAX_SAMPLE_ROWS = 3000
-NAVIGATION_TIMEOUT_MS = 15_000
+NAVIGATION_TIMEOUT_MS = 12_000
+HTTP_TIMEOUT_SECONDS = 10
+LISTING_RENDER_WAIT_MS = 1000
 
 SAMPLE_SYMBOLS = [
     {"symbol": "BTCUSDT", "role": "benchmark"},
@@ -349,7 +351,7 @@ def fetch_limited(url: str, max_bytes: int) -> tuple[bytes | None, dict[str, Any
         return None, {"http_status": None, "error": "NON_OFFICIAL_HOST_REFUSED"}
     request = Request(url, headers={"User-Agent": USER_AGENT}, method="GET")
     try:
-        with HTTP_OPENER.open(request, timeout=25) as response:
+        with HTTP_OPENER.open(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
             data = response.read(max_bytes + 1)
             if len(data) > max_bytes:
                 return None, {
@@ -564,6 +566,8 @@ def run_inventory() -> dict[str, Any]:
                     if pages_used:
                         time.sleep(LIST_DELAY_SECONDS)
                     response = page.goto(current_url, wait_until="domcontentloaded")
+                    # The public UI hydrates its object table asynchronously.
+                    page.wait_for_timeout(LISTING_RENDER_WAIT_MS)
                     pages_used += 1
                     record["pages"] += 1
                     if response is not None:
@@ -655,6 +659,8 @@ def run_inventory() -> dict[str, Any]:
             "max_pages_per_prefix": MAX_PAGES_PER_PREFIX,
             "max_total_pages": MAX_TOTAL_PAGES,
             "max_listing_runtime_seconds": MAX_TOTAL_RUNTIME_SECONDS,
+            "per_request_timeout_seconds": HTTP_TIMEOUT_SECONDS,
+            "listing_render_wait_ms": LISTING_RENDER_WAIT_MS,
             "max_archive_download_bytes": MAX_ARCHIVE_BYTES,
             "max_checksum_download_bytes": MAX_CHECKSUM_BYTES,
             "historical_bulk_download": False,
