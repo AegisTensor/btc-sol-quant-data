@@ -25,10 +25,10 @@
 
 | Dataset lógico | Periodicidad histórica | Intervalos | Ruta base del archivo | Uso |
 |---|---|---|---|---|
-| Klines de contrato | Mensual para meses completos; diario para el mes UTC en curso | **1h descargado**; 4h/1d derivados | `data/futures/um/{monthly\\|daily}/klines/{SYMBOL}/1h/{SYMBOL}-1h-{YYYY-MM[ -DD]}.zip` | OHLCV de contratos; 4h/1d derivados |
-| Mark price klines | Mensual para meses completos; diario para mes en curso | **1h descargado**; 4h/1d derivados | `.../{monthly\\|daily}/markPriceKlines/{SYMBOL}/1h/...` | OHLCV mark; 4h/1d derivados |
-| Index price klines | Mensual para meses completos; diario para mes en curso | **1h descargado**; 4h/1d derivados | `.../{monthly\\|daily}/indexPriceKlines/{SYMBOL}/1h/...` | OHLCV index; 4h/1d derivados |
-| Premium index klines | Mensual para meses completos; diario para mes en curso | **1h descargado**; 4h/1d derivados | `.../{monthly\\|daily}/premiumIndexKlines/{SYMBOL}/1h/...` | OHLCV premium; 4h/1d derivados |
+| Klines de contrato | Mensual para meses completos; diario para el mes UTC en curso | **1h descargado**; 4h/1d derivados | `data/futures/um/{monthly\|daily}/klines/{SYMBOL}/1h/{SYMBOL}-1h-{YYYY-MM[ -DD]}.zip` | OHLCV de contratos; 4h/1d derivados |
+| Mark price klines | Mensual para meses completos; diario para mes en curso | **1h descargado**; 4h/1d derivados | `.../{monthly\|daily}/markPriceKlines/{SYMBOL}/1h/...` | OHLCV mark; 4h/1d derivados |
+| Index price klines | Mensual para meses completos; diario para mes en curso | **1h descargado**; 4h/1d derivados | `.../{monthly\|daily}/indexPriceKlines/{SYMBOL}/1h/...` | OHLCV index; 4h/1d derivados |
+| Premium index klines | Mensual para meses completos; diario para mes en curso | **1h descargado**; 4h/1d derivados | `.../{monthly\|daily}/premiumIndexKlines/{SYMBOL}/1h/...` | OHLCV premium; 4h/1d derivados |
 | Metrics | Diario, incluido el mes en curso | Snapshot observado de 5 minutos | `data/futures/um/daily/metrics/{SYMBOL}/{SYMBOL}-metrics-{YYYY-MM-DD}.zip` | OI, ratios y taker ratios disponibles en el CSV |
 | Funding rate | Mensual para meses completos; confirmar disponibilidad por sidecar | Evento de funding | `data/futures/um/monthly/fundingRate/{SYMBOL}/{SYMBOL}-fundingRate-{YYYY-MM}.zip` | Tasa y timestamp de funding |
 
@@ -238,7 +238,7 @@ market-data-futures/
         mark_price_klines/{1h,4h,1d}/{SYMBOL}.csv
         index_price_klines/{1h,4h,1d}/{SYMBOL}.csv
         premium_index_klines/{1h,4h,1d}/{SYMBOL}.csv
-        metrics/{5m,1h,4h,1d}/{SYMBOL}.csv
+        metrics/{1h,4h,1d}/{SYMBOL}.csv
         funding_rate/events/{SYMBOL}.csv
         funding_rate/{1h,4h,1d}/{SYMBOL}.csv
         manifest.json
