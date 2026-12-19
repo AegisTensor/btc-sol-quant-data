@@ -42,18 +42,18 @@ class ArchivePathsTests(unittest.TestCase):
 class ChecksumTests(unittest.TestCase):
     def test_parse_single_hash_and_named_sidecar(self):
         digest = "a" * 64
-        self.assertEqual(core.parse_checksum(digest + "  file.zip\\n", "file.zip"), digest)
-        self.assertEqual(core.parse_checksum(digest + "\\n"), digest)
+        self.assertEqual(core.parse_checksum(digest + "  file.zip\n", "file.zip"), digest)
+        self.assertEqual(core.parse_checksum(digest + "\n"), digest)
 
     def test_checksum_case_and_filename_match(self):
         digest = "ABCDEF0123456789" * 4
         self.assertEqual(core.parse_checksum(digest + " *archive.zip", "archive.zip"), digest.lower())
 
     def test_rejects_bad_empty_or_ambiguous_sidecar(self):
-        values = ("", "not a hash", "a" * 63, "a" * 64 + " a.zip\\n" + "b" * 64 + " b.zip\\n")
+        values = ("", "not a hash", "a" * 63, "a" * 64 + " a.zip\n" + "b" * 64 + " b.zip\n")
         for value in values:
             with self.assertRaises(core.ArchiveError):
-                core.parse_checksum(value, "missing.zip" if "\\n" in value else None)
+                core.parse_checksum(value, "missing.zip" if "\n" in value else None)
 
     def test_verify_sha256(self):
         payload = b"verified archive"
@@ -88,7 +88,7 @@ class CSVParserTests(unittest.TestCase):
     def test_klines_headerless_and_headered_all_price_families(self):
         header = ",".join(core.KLINE_COLUMNS)
         for dataset in core.PRICE_DATASETS:
-            for text, has_header in ((self.kline() + "\\n", False), (header + "\\n" + self.kline() + "\\n", True)):
+            for text, has_header in ((self.kline() + "\n", False), (header + "\n" + self.kline() + "\n", True)):
                 parsed = core.parse_csv(text, dataset)
                 self.assertEqual(len(parsed.columns), 12)
                 self.assertEqual(parsed.header_present, has_header)
@@ -103,25 +103,25 @@ class CSVParserTests(unittest.TestCase):
 
     def test_metrics_requires_exact_eight_column_header_and_text_timestamp(self):
         row = "2026-12-01 00:00:00,BTCUSDT,1,2,3,4,5,6"
-        parsed = core.parse_csv(",".join(core.METRICS_COLUMNS) + "\\n" + row, "metrics")
+        parsed = core.parse_csv(",".join(core.METRICS_COLUMNS) + "\n" + row, "metrics")
         self.assertEqual(len(parsed.rows), 1)
         self.assertEqual(parsed.rows[0]["create_time"], "2026-12-01 00:00:00")
         with self.assertRaises(core.SchemaMismatch):
             core.parse_csv(row, "metrics")
         with self.assertRaises(core.SchemaMismatch):
-            core.parse_csv(",".join(core.METRICS_COLUMNS[:-1]) + "\\n" + row, "metrics")
+            core.parse_csv(",".join(core.METRICS_COLUMNS[:-1]) + "\n" + row, "metrics")
 
     def test_metrics_bad_symbol_or_numeric_schema(self):
         row = "2026-12-01 00:00:00,DAMDUSDT,1,2,3,4,5,6"
         with self.assertRaises(core.SchemaMismatch):
-            core.parse_csv(",".join(core.METRICS_COLUMNS) + "\\n" + row, "metrics")
+            core.parse_csv(",".join(core.METRICS_COLUMNS) + "\n" + row, "metrics")
         row = row.replace("DAMDUSDT", "BTCUSDT").replace(",1,2,", ",bad,2,")
         with self.assertRaises(core.SchemaMismatch):
-            core.parse_csv(",".join(core.METRICS_COLUMNS) + "\\n" + row, "metrics")
+            core.parse_csv(",".join(core.METRICS_COLUMNS) + "\n" + row, "metrics")
 
     def test_funding_three_columns_header_and_positional(self):
         row = "1704067200000,BTCUSDT,0.0001"
-        for text in (",".join(core.FUNDING_COLUMNS) + "\\n" + row, row):
+        for text in (",".join(core.FUNDING_COLUMNS) + "\n" + row, row):
             parsed = core.parse_csv(text, "fundingRate")
             self.assertEqual(len(parsed.rows), 1)
             self.assertEqual(parsed.rows[0]["funding_rate"], "0.0001")
