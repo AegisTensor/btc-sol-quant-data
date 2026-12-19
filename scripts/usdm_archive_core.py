@@ -174,7 +174,7 @@ def normalize_timestamp(value: Any, unit: str = "ms") -> int:
     if not isinstance(value, str):
         raise ValueError("timestamp must be numeric or ISO text")
     raw = value.strip()
-    fraction = re.search(r"[Tt ]\\d{2}:\\d{2}:\\d{2}\\.(\\d+)", raw)
+    fraction = re.search(r"[Tt ]\d{2}:\d{2}:\d{2}\.(\d+)", raw)
     if fraction and any(digit != "0" for digit in fraction.group(1)[3:]):
         raise ValueError("ISO timestamp has sub-millisecond precision")
     try:
