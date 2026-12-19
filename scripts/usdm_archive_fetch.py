@@ -385,6 +385,7 @@ class ArchiveHTTPClient:
         budget: RequestBudget,
         *,
         user_agent: str = USER_AGENT,
+        stop_requested: Callable[[], bool] | None = None,
     ) -> None:
         if not user_agent or "QuantLabBinance" not in user_agent:
             raise ValueError("User-Agent must identify the QuantLabBinance research client")
@@ -392,6 +393,7 @@ class ArchiveHTTPClient:
         self.limits = limits
         self.budget = budget
         self.user_agent = user_agent
+        self.stop_requested = stop_requested
         self._request_lock = threading.Lock()
 
     def get(self, url: str, *, max_bytes: int) -> HTTPResponse:
@@ -405,6 +407,8 @@ class ArchiveHTTPClient:
             visited = {current_url}
             redirects = 0
             while True:
+                if self.stop_requested is not None and self.stop_requested():
+                    raise HostStop("operator/host stop instruction received")
                 self.budget.acquire()
                 response = self.transport.get(
                     current_url,
@@ -934,7 +938,8 @@ def run_pilot(
         effective_limits, clock=monotonic_clock, sleeper=sleeper
     )
     client = ArchiveHTTPClient(
-        transport or UrllibTransport(), effective_limits, budget
+        transport or UrllibTransport(), effective_limits, budget,
+        stop_requested=stop_requested,
     )
     stop_reason: str | None = None
     started_at = _utc_now(wall_clock)
