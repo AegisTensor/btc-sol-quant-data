@@ -73,7 +73,7 @@ def parse_checksum(sidecar: str | bytes, archive_filename: str | None = None) ->
     text = sidecar.decode("ascii", "strict") if isinstance(sidecar, bytes) else sidecar
     matches = []
     for line in text.splitlines():
-        match = re.fullmatch(r"\\s*([0-9a-fA-F]{64})(?:\\s+\\*?(.+?))?\\s*", line)
+        match = re.fullmatch(r"\s*([0-9a-fA-F]{64})(?:\s+\*?(.+?))?\s*", line)
         if match:
             matches.append((match.group(1).lower(), match.group(2)))
     if not matches:
@@ -105,7 +105,7 @@ def normalize_timestamp(value: Any, unit: str = "ms") -> int:
         raise ValueError("timestamp unit must be 'ms' or 's'")
     if isinstance(value, bool) or value is None:
         raise ValueError("invalid timestamp")
-    numeric_text = isinstance(value, str) and re.fullmatch(r"-?\\d+(?:\\.\\d+)?", value.strip())
+    numeric_text = isinstance(value, str) and re.fullmatch(r"-?\d+(?:\.\d+)?", value.strip())
     if isinstance(value, (int, Decimal)) or numeric_text:
         try:
             number = Decimal(str(value).strip())
@@ -147,7 +147,7 @@ def parse_csv(text: str | bytes, dataset: str) -> ParsedCSV:
     if isinstance(text, bytes):
         text = text.decode("utf-8-sig", "strict")
     else:
-        text = text.lstrip("\\ufeff")
+        text = text.lstrip("\ufeff")
     raw = _csv_rows(text)
     expected = KLINE_COLUMNS if dataset in PRICE_DATASETS else METRICS_COLUMNS if dataset == "metrics" else FUNDING_COLUMNS
     first = tuple(cell.strip().lower() for cell in raw[0])
