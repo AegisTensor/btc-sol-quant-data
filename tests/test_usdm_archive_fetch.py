@@ -671,8 +671,8 @@ class AggregationArbitrationTests(unittest.TestCase):
         self.assertEqual(index["status"], "PASS_WITH_ARCHIVE_ANOMALY")
         self.assertEqual(mark["bucket_results"][0]["bucket_status"], "PASS_WITH_ARCHIVE_ANOMALY")
         self.assertEqual(mark["bucket_results"][0]["klines_last_price"], "100.0")
-        self.assertEqual(mark["bucket_results"][0]["derived_deviation_pct"], "0.0")
-        self.assertEqual(mark["bucket_results"][0]["direct_deviation_pct"], "5.0")
+        self.assertEqual(mark["bucket_results"][0]["derived_deviation_pct"], "0")
+        self.assertEqual(mark["bucket_results"][0]["direct_deviation_pct"], "5")
         self.assertEqual(mark["bucket_results"][0]["open_time_ms"], base)
         self.assertEqual(premium["status"], "ANOMALY_FLAGGED")
         self.assertEqual(premium["bucket_results"][0]["bucket_status"], "ANOMALY_FLAGGED")
@@ -693,8 +693,8 @@ class AggregationArbitrationTests(unittest.TestCase):
         reports = fetch._build_aggregation_report(plan, parsed)
         mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
         self.assertEqual(mark["status"], "MISMATCH_UNRESOLVED")
-        self.assertEqual(mark["bucket_results"][0]["derived_deviation_pct"], "10.0")
-        self.assertEqual(mark["bucket_results"][0]["direct_deviation_pct"], "5.0")
+        self.assertEqual(mark["bucket_results"][0]["derived_deviation_pct"], "10")
+        self.assertEqual(mark["bucket_results"][0]["direct_deviation_pct"], "5")
 
     def test_premium_is_unresolved_without_same_bucket_mark_or_index_anomaly(self):
         base, plan, parsed = self._fixture(mark_shift=0, index_shift=0, premium_shift=0.01)

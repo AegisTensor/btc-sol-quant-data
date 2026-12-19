@@ -610,6 +610,8 @@ def _extract_single_csv(zip_payload: bytes, max_csv_bytes: int) -> tuple[str, by
             return info.filename, b"".join(chunks)
     except zipfile.BadZipFile as exc:
         raise SchemaMismatch(f"invalid ZIP archive: {exc}") from exc
+    except FetchError:
+        raise
     except (EOFError, OSError, RuntimeError) as exc:
         raise SchemaMismatch(f"cannot read ZIP member: {exc}") from exc
 
@@ -1001,6 +1003,14 @@ def _row_values(row: Mapping[str, Any] | None) -> dict[str, str] | None:
     }
 
 
+def _decimal_to_text(value: Any) -> str:
+    from decimal import Decimal
+    number = value if isinstance(value, Decimal) else Decimal(str(value))
+    if number == 0:
+        return "0"
+    return format(number.normalize(), "f")
+
+
 def _deviation_pct(value: Any, reference: Any) -> Any:
     from decimal import Decimal
     actual = _decimal_from_text(value)
@@ -1139,10 +1149,10 @@ def _compare_derived(
             derived_deviation = _deviation_pct(lhs["close"], reference)
             direct_deviation = _deviation_pct(rhs["close"], reference)
             result["derived_deviation_pct"] = (
-                None if derived_deviation is None else str(derived_deviation)
+                None if derived_deviation is None else _decimal_to_text(derived_deviation)
             )
             result["direct_deviation_pct"] = (
-                None if direct_deviation is None else str(direct_deviation)
+                None if direct_deviation is None else _decimal_to_text(direct_deviation)
             )
 
         if not different_fields:
