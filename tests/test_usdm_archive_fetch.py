@@ -236,10 +236,14 @@ class TransportSecurityTests(unittest.TestCase):
 
     def test_stdlib_transport_explicitly_disables_environment_proxies(self):
         transport = fetch.UrllibTransport()
-        handlers = transport._opener.handlers
-        proxy_handlers = [h for h in handlers if isinstance(h, urllib.request.ProxyHandler)]
-        self.assertEqual(len(proxy_handlers), 1)
-        self.assertEqual(proxy_handlers[0].proxies, {})
+        self.assertIsInstance(transport._proxy_handler, urllib.request.ProxyHandler)
+        self.assertEqual(transport._proxy_handler.proxies, {})
+        # build_opener omits the empty handler from its dispatch list, which
+        # also confirms that no environment-derived proxy route was installed.
+        self.assertFalse(
+            any(isinstance(handler, urllib.request.ProxyHandler)
+                for handler in transport._opener.handlers)
+        )
 
     def test_limits_cannot_be_configured_above_hard_caps_or_faster_than_one_per_second(self):
         for kwargs in (
@@ -274,15 +278,27 @@ class ArchiveObjectTests(unittest.TestCase):
 
     def test_verified_archive_is_cached_and_checkpoint_cursor_advances(self):
         spec = one_spec("klines")
-        report, checkpoint, calls, output = self.run_one(spec, routes_for(spec))
-        self.assertEqual(report["status"], "COMPLETE")
-        self.assertEqual(report["objects"][0]["status"], "VERIFIED")
-        self.assertEqual(checkpoint["cursor"], 1)
-        self.assertEqual(len(calls), 2)
-        archive_path = output / report["objects"][0]["archive_path"]
-        self.assertTrue(archive_path.is_file())
-        self.assertTrue((output / fetch.REPORT_FILENAME).is_file())
-        self.assertTrue(str(archive_path.resolve()).startswith(str(output.resolve())))
+        fake = FakeTransport(routes_for(spec))
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            report = fetch.run_pilot(
+                temp,
+                transport=fake,
+                plan=(spec,),
+                limits=limits(max_requests=12),
+                wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
+            )
+            checkpoint = json.loads(
+                (output / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+            )
+            self.assertEqual(report["status"], "COMPLETE")
+            self.assertEqual(report["objects"][0]["status"], "VERIFIED")
+            self.assertEqual(checkpoint["cursor"], 1)
+            self.assertEqual(len(fake.calls), 2)
+            archive_path = output / report["objects"][0]["archive_path"]
+            self.assertTrue(archive_path.is_file())
+            self.assertTrue((output / fetch.REPORT_FILENAME).is_file())
+            self.assertTrue(str(archive_path.resolve()).startswith(str(output.resolve())))
 
     def test_404_checksum_is_recorded_as_confirmed_absence(self):
         spec = one_spec()
