@@ -318,8 +318,11 @@ class UrllibTransport:
     """Default stdlib transport with environment proxies explicitly disabled."""
 
     def __init__(self) -> None:
+        # Supplying an empty ProxyHandler explicitly suppresses urllib's
+        # environment-derived default proxy handler.
+        self._proxy_handler = urllib.request.ProxyHandler({})
         self._opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
+            self._proxy_handler,
             _NoRedirectHandler(),
         )
 
