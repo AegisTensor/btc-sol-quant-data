@@ -519,6 +519,32 @@ class RequestBudgetTests(unittest.TestCase):
         self.assertEqual(report["stop_reason"], "operator/host stop instruction received")
         self.assertEqual(transport.calls, [])
 
+    def test_host_stop_instruction_between_checksum_and_zip_prevents_next_request(self):
+        spec = one_spec()
+        transport = FakeTransport(routes_for(spec))
+        stop_checks = {"count": 0}
+
+        def stop_after_checksum():
+            stop_checks["count"] += 1
+            return stop_checks["count"] >= 3
+
+        with tempfile.TemporaryDirectory() as temp:
+            report = fetch.run_pilot(
+                temp,
+                transport=transport,
+                plan=(spec,),
+                limits=limits(max_requests=12),
+                stop_requested=stop_after_checksum,
+                wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
+            )
+            checkpoint = json.loads(
+                (Path(temp) / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+            )
+        self.assertEqual(report["status"], "HALTED")
+        self.assertEqual(checkpoint["cursor"], 0)
+        self.assertEqual(len(transport.calls), 1)
+        self.assertEqual(transport.calls[0]["url"], spec.checksum_url)
+
 
 if __name__ == "__main__":
     unittest.main()
