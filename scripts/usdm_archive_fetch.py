@@ -7,8 +7,10 @@ tests inject a simulated transport.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import io
+import math
 import json
 import os
 import re
@@ -52,6 +54,7 @@ MAX_TIMEOUT_HARD_CAP_SECONDS = 10
 MAX_ZIP_HARD_CAP_BYTES = 20 * 1024 * 1024
 DEFAULT_MAX_CSV_BYTES = 64 * 1024 * 1024
 CHECKSUM_MAX_BYTES = 64 * 1024
+FORENSIC_CSV_PREVIEW_MAX_BYTES = 1024 * 1024
 CHECKPOINT_FILENAME = "usdm_archive_checkpoint.json"
 REPORT_FILENAME = "usdm_archive_pilot_report.json"
 PRICE_FAMILIES = ("klines", "markPriceKlines", "indexPriceKlines", "premiumIndexKlines")
@@ -82,7 +85,11 @@ class TransportFailure(FetchError):
 
 
 class PayloadTooLarge(FetchError):
-    """A response exceeded its configured byte cap."""
+    """A response exceeded its configured byte cap; payload holds received bytes."""
+
+    def __init__(self, message: str, payload: bytes | None = None) -> None:
+        self.payload = payload
+        super().__init__(message)
 
 
 class PlanError(FetchError):
@@ -119,6 +126,7 @@ class FetchLimits:
     max_redirects: int = 5
     backoff_base_seconds: float = 60.0
     backoff_max_seconds: float = 3_600.0
+    reference_tolerance_pct: float = 1.0
 
     def __post_init__(self) -> None:
         if not 1 <= self.max_requests <= MAX_REQUESTS_HARD_CAP:
@@ -139,6 +147,9 @@ class FetchLimits:
             raise ValueError("max_redirects must be in 0..5")
         if self.backoff_base_seconds < 1 or self.backoff_max_seconds < self.backoff_base_seconds:
             raise ValueError("retry backoff must be positive and increasing")
+        if (not math.isfinite(self.reference_tolerance_pct)
+                or not 0 <= self.reference_tolerance_pct <= 100):
+            raise ValueError("reference_tolerance_pct must be finite and in 0..100")
 
 
 @dataclass(frozen=True)
@@ -330,7 +341,9 @@ class UrllibTransport:
     def _read_limited(stream: Any, max_bytes: int) -> bytes:
         data = stream.read(max_bytes + 1)
         if len(data) > max_bytes:
-            raise PayloadTooLarge(f"HTTP response exceeds {max_bytes} bytes")
+            raise PayloadTooLarge(
+                f"HTTP response exceeds {max_bytes} bytes", payload=data
+            )
         return data
 
     def get(
@@ -349,7 +362,17 @@ class UrllibTransport:
                 response_headers = dict(response.headers.items())
                 content_length = response_headers.get("Content-Length")
                 if content_length and int(content_length) > max_bytes:
-                    raise PayloadTooLarge(f"Content-Length exceeds {max_bytes} bytes")
+                    try:
+                        partial_body = self._read_limited(response, max_bytes)
+                    except PayloadTooLarge as exc:
+                        raise PayloadTooLarge(
+                            f"Content-Length exceeds {max_bytes} bytes",
+                            payload=exc.payload,
+                        ) from exc
+                    raise PayloadTooLarge(
+                        f"Content-Length exceeds {max_bytes} bytes",
+                        payload=partial_body,
+                    )
                 body = self._read_limited(response, max_bytes)
                 return HTTPResponse(response.getcode(), response_headers, body)
         except urllib.error.HTTPError as exc:
@@ -608,7 +631,9 @@ def _parse_verified_zip(
     try:
         parsed = parse_csv(csv_payload, spec.dataset, symbol=spec.symbol)
     except (SchemaMismatch, ArchiveError, UnicodeDecodeError) as exc:
-        raise _SchemaFailure(str(exc)) from exc
+        raise _SchemaFailure(
+            str(exc), original_class=type(exc).__name__
+        ) from exc
 
     exact_duplicates_collapsed = 0
     if spec.dataset == "metrics":
@@ -660,11 +685,194 @@ class _ChecksumMismatch(FetchError):
 
 
 class _SchemaFailure(FetchError):
-    pass
+    def __init__(self, message: str, *, original_class: str | None = None) -> None:
+        self.original_class = original_class
+        super().__init__(message)
 
 
 class _DuplicateConflict(FetchError):
     pass
+
+
+def _empty_forensics() -> dict[str, Any]:
+    return {
+        "csv_member_name": None,
+        "zip_member_count": None,
+        "csv_member_count": None,
+        "csv_uncompressed_bytes": None,
+        "columns_detected": None,
+        "header_detected": None,
+        "header_preview": None,
+        "first_rows_preview": [],
+        "row_count_detected": None,
+        "row_count_complete": False,
+        "diagnostic_note": "CSV diagnostics unavailable",
+    }
+
+
+def _forensic_header_detected(first_row: Sequence[str], dataset: str) -> bool:
+    if not first_row:
+        return False
+    first = first_row[0].strip()
+    if dataset in PRICE_FAMILIES:
+        try:
+            from decimal import Decimal, InvalidOperation
+            for cell in first_row:
+                value = Decimal(cell.strip())
+                if not value.is_finite():
+                    return True
+            return False
+        except (InvalidOperation, ValueError):
+            return True
+    if dataset == "metrics":
+        return first.lower() == "create_time" or bool(re.search(r"[A-Za-z]", first))
+    if dataset == "fundingRate":
+        return first.lower() == "calc_time" or bool(re.search(r"[A-Za-z]", first))
+    return bool(re.search(r"[A-Za-z]", first))
+
+
+def _forensic_csv_diagnostics(csv_payload: bytes, dataset: str) -> dict[str, Any]:
+    result = _empty_forensics()
+    try:
+        decoded = csv_payload.decode("utf-8-sig", "replace")
+        rows = [
+            row for row in csv.reader(io.StringIO(decoded, newline=""))
+            if row and any(cell.strip() for cell in row)
+        ]
+        if not rows:
+            result["diagnostic_note"] = "CSV contains no non-empty rows"
+            return result
+        header = _forensic_header_detected(rows[0], dataset)
+        data_rows = rows[1:] if header else rows
+        result.update({
+            "columns_detected": len(rows[0]),
+            "header_detected": header,
+            "header_preview": rows[0] if header else None,
+            "first_rows_preview": data_rows[:3],
+            "row_count_detected": len(data_rows),
+            "row_count_complete": True,
+            "diagnostic_note": None,
+        })
+    except Exception as exc:
+        result["diagnostic_note"] = f"{type(exc).__name__}: {exc}"
+    return result
+
+
+def _diagnose_zip_payload(
+    zip_payload: bytes | None,
+    dataset: str,
+) -> dict[str, Any]:
+    result = _empty_forensics()
+    if zip_payload is None:
+        return result
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_payload), "r") as archive:
+            members = archive.infolist()
+            csv_members = [
+                info for info in members
+                if not info.is_dir() and info.filename.lower().endswith(".csv")
+            ]
+            result["zip_member_count"] = len(members)
+            result["csv_member_count"] = len(csv_members)
+            if not csv_members:
+                result["diagnostic_note"] = "ZIP has no CSV member to inspect"
+                return result
+            info = csv_members[0]
+            result["csv_member_name"] = info.filename
+            result["csv_uncompressed_bytes"] = info.file_size
+            if info.file_size > FORENSIC_CSV_PREVIEW_MAX_BYTES:
+                result["diagnostic_note"] = (
+                    f"forensic CSV preview capped at {FORENSIC_CSV_PREVIEW_MAX_BYTES} bytes; "
+                    f"member declares {info.file_size} bytes"
+                )
+                return result
+            with archive.open(info, "r") as member:
+                csv_payload = member.read(FORENSIC_CSV_PREVIEW_MAX_BYTES + 1)
+            if len(csv_payload) > FORENSIC_CSV_PREVIEW_MAX_BYTES:
+                result["diagnostic_note"] = "forensic CSV preview exceeded its byte cap"
+                return result
+            result.update(_forensic_csv_diagnostics(csv_payload, dataset))
+            result["csv_member_name"] = info.filename
+            result["zip_member_count"] = len(members)
+            result["csv_member_count"] = len(csv_members)
+            result["csv_uncompressed_bytes"] = info.file_size
+            return result
+    except Exception as exc:
+        result["diagnostic_note"] = f"{type(exc).__name__}: {exc}"
+        return result
+
+
+def _failed_archive_path(spec: ObjectSpec, *, partial: bool = False) -> str:
+    key_path = PurePosixPath(spec.key)
+    filename = key_path.name + (".partial" if partial else "")
+    return str(PurePosixPath("failed") / key_path.parent / filename)
+
+
+class _ObjectValidationFailure(FetchError):
+    def __init__(
+        self,
+        spec: ObjectSpec,
+        status: str,
+        original: BaseException,
+        forensics: Mapping[str, Any],
+        failed_archive_path: str | None,
+    ) -> None:
+        self.spec = spec
+        self.status = status
+        self.failure_class = (
+            getattr(original, "original_class", None) or type(original).__name__
+        )
+        self.failure_message = str(original)
+        self.forensics = dict(forensics)
+        self.failed_archive_path = failed_archive_path
+        super().__init__(
+            f"{status} at {spec.key}: {self.failure_class}: {self.failure_message}"
+        )
+
+    def as_record(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "reason": self.failure_message,
+            "failure_class": self.failure_class,
+            "failure_message": self.failure_message,
+            "columns_detected": self.forensics.get("columns_detected"),
+            "header_detected": self.forensics.get("header_detected"),
+            "first_rows_preview": self.forensics.get("first_rows_preview", []),
+            "row_count_detected": self.forensics.get("row_count_detected"),
+            "forensics": self.forensics,
+            "failed_archive_path": self.failed_archive_path,
+            "object_key": self.spec.key,
+        }
+
+
+def _object_failure(
+    spec: ObjectSpec,
+    store: OutputStore,
+    original: BaseException,
+    limits: FetchLimits,
+    *,
+    zip_payload: bytes | None = None,
+    partial: bool = False,
+) -> _ObjectValidationFailure:
+    if isinstance(original, _ChecksumMismatch):
+        status = "CHECKSUM_MISMATCH"
+    elif isinstance(original, _DuplicateConflict):
+        status = "DUPLICATE_CONFLICT"
+    elif isinstance(original, PayloadTooLarge):
+        status = "OVERSIZE_BLOCKED"
+    elif isinstance(original, (_SchemaFailure, SchemaMismatch, ArchiveError, zipfile.BadZipFile)):
+        status = "SCHEMA_MISMATCH"
+    else:
+        status = "OBJECT_FAILURE"
+    failed_path = None
+    if zip_payload is not None:
+        failed_path = store.write_bytes(
+            _failed_archive_path(spec, partial=partial), zip_payload
+        )
+    diagnostics = _diagnose_zip_payload(zip_payload, spec.dataset)
+    return _ObjectValidationFailure(
+        spec, status, original, diagnostics, failed_path
+    )
 
 
 def _load_cached(
@@ -708,7 +916,10 @@ def _fetch_one(
     store: OutputStore,
     limits: FetchLimits,
 ) -> tuple[dict[str, Any], ParsedCSV | None]:
-    checksum_response = client.get(spec.checksum_url, max_bytes=CHECKSUM_MAX_BYTES)
+    try:
+        checksum_response = client.get(spec.checksum_url, max_bytes=CHECKSUM_MAX_BYTES)
+    except PayloadTooLarge as exc:
+        raise _object_failure(spec, store, exc, limits) from exc
     if checksum_response.status == 404:
         return ({
             "status": "ABSENT_CONFIRMED",
@@ -730,9 +941,15 @@ def _fetch_one(
     try:
         expected = parse_checksum(checksum_response.body, spec.filename)
     except (ArchiveError, UnicodeDecodeError) as exc:
-        raise _SchemaFailure(f"invalid checksum sidecar: {exc}") from exc
+        wrapped = _SchemaFailure(str(exc), original_class=type(exc).__name__)
+        raise _object_failure(spec, store, wrapped, limits) from exc
 
-    zip_response = client.get(spec.url, max_bytes=limits.max_zip_bytes)
+    try:
+        zip_response = client.get(spec.url, max_bytes=limits.max_zip_bytes)
+    except PayloadTooLarge as exc:
+        raise _object_failure(
+            spec, store, exc, limits, zip_payload=exc.payload, partial=True
+        ) from exc
     if zip_response.status == 404:
         return ({
             "status": "ABSENT_CONFIRMED",
@@ -751,12 +968,54 @@ def _fetch_one(
         raise HostStop(f"archive host refused access: HTTP {zip_response.status}")
     if zip_response.status != 200:
         raise TransportFailure(f"ZIP GET returned HTTP {zip_response.status}")
-    if len(zip_response.body) > limits.max_zip_bytes:
-        raise PayloadTooLarge("ZIP exceeds configured download maximum")
 
-    record, parsed = _parse_verified_zip(spec, zip_response.body, expected, limits)
-    record["archive_path"] = store.write_bytes(_cache_relative_path(spec), zip_response.body)
+    zip_payload = zip_response.body
+    try:
+        if len(zip_payload) > limits.max_zip_bytes:
+            raise PayloadTooLarge(
+                "ZIP exceeds configured download maximum", payload=zip_payload
+            )
+        record, parsed = _parse_verified_zip(spec, zip_payload, expected, limits)
+    except Exception as exc:
+        raise _object_failure(
+            spec, store, exc, limits, zip_payload=zip_payload
+        ) from exc
+
+    record["archive_path"] = store.write_bytes(_cache_relative_path(spec), zip_payload)
     return record, parsed
+
+
+def _iso_utc_from_ms(timestamp_ms: int) -> str:
+    return datetime.fromtimestamp(
+        timestamp_ms / 1000, tz=timezone.utc
+    ).isoformat().replace("+00:00", "Z")
+
+
+def _row_values(row: Mapping[str, Any] | None) -> dict[str, str] | None:
+    if row is None:
+        return None
+    return {
+        field: str(row[field])
+        for field in ("open", "high", "low", "close")
+        if field in row
+    }
+
+
+def _deviation_pct(value: Any, reference: Any) -> Any:
+    from decimal import Decimal
+    actual = _decimal_from_text(value)
+    expected = _decimal_from_text(reference)
+    if expected == 0:
+        return Decimal(0) if actual == 0 else None
+    return abs(actual - expected) / abs(expected) * Decimal(100)
+
+
+def _within_reference_tolerance(value: Any, reference: Any, tolerance_pct: float) -> bool:
+    deviation = _deviation_pct(value, reference)
+    if deviation is None:
+        return False
+    from decimal import Decimal
+    return deviation <= Decimal(str(tolerance_pct))
 
 
 def _compare_derived(
@@ -764,22 +1023,12 @@ def _compare_derived(
     direct_rows: Sequence[Mapping[str, Any]],
     dataset: str,
     interval_ms: int,
+    *,
+    klines_rows: Sequence[Mapping[str, Any]] | None = None,
+    tolerance_pct: float = 1.0,
+    archive_anomaly_buckets: Sequence[int] | set[int] = (),
 ) -> dict[str, Any]:
     derived, discarded = aggregate_ohlcv_1h(source_rows, interval_ms, dataset)
-    if discarded:
-        # Buckets discarded due to incomplete 1h source coverage are reported,
-        # not silently treated as successful comparison.
-        discarded_summary = [
-            {
-                "open_time": item["open_time"],
-                "reason": item["reason"],
-                "missing_open_times": list(item["missing_open_times"]),
-            }
-            for item in discarded[:100]
-        ]
-    else:
-        discarded_summary = []
-
     fields = ["open", "high", "low", "close"]
     if dataset == "klines":
         fields.extend([
@@ -791,41 +1040,188 @@ def _compare_derived(
     direct_map = {
         normalize_timestamp(row["open_time"], "ms"): row for row in direct_rows
     }
-    common = sorted(set(derived_map) & set(direct_map))
-    mismatches = []
-    for open_time in common:
-        lhs = derived_map[open_time]
-        rhs = direct_map[open_time]
+    discarded_map = {item["open_time"]: item for item in discarded}
+    reference_map: dict[int, Any] = {}
+    if klines_rows is not None:
+        reference_rows, _ = aggregate_ohlcv_1h(
+            klines_rows, interval_ms, "klines"
+        )
+        reference_map = {
+            row["open_time"]: row["close"] for row in reference_rows
+        }
+
+    bucket_results: list[dict[str, Any]] = []
+    known_gaps: list[dict[str, Any]] = []
+    mismatches: list[dict[str, Any]] = []
+    statuses: list[str] = []
+    matched_buckets = 0
+    anomaly_open_times: list[int] = []
+    for open_time in sorted(
+        set(derived_map) | set(direct_map) | set(discarded_map)
+    ):
+        lhs = derived_map.get(open_time)
+        rhs = direct_map.get(open_time)
+        reference = reference_map.get(open_time)
+        result: dict[str, Any] = {
+            "open_time_ms": open_time,
+            "open_time_utc": _iso_utc_from_ms(open_time),
+            "derived_values": _row_values(lhs),
+            "direct_values": _row_values(rhs),
+            "klines_last_price": None if reference is None else str(reference),
+            "derived_deviation_pct": None,
+            "direct_deviation_pct": None,
+            "different_fields": [],
+            "direct_ignored": False,
+        }
+
+        if open_time in discarded_map:
+            gap = discarded_map[open_time]
+            missing = list(gap["missing_open_times"])
+            gap_record = {
+                "dataset": dataset,
+                "interval": "4h" if interval_ms == 4 * 3_600_000 else "1d",
+                "bucket_open_time_ms": open_time,
+                "bucket_open_time_utc": _iso_utc_from_ms(open_time),
+                "missing_open_times_ms": missing,
+                "missing_open_times_utc": [
+                    _iso_utc_from_ms(value) for value in missing
+                ],
+                "reason": "MISSING_1H_SOURCE_CANDLES",
+                "core_reason": gap["reason"],
+            }
+            known_gaps.append(gap_record)
+            result.update({
+                "bucket_status": "INCOMPLETE",
+                "reason": "MISSING_1H_SOURCE_CANDLES",
+                "missing_open_times_ms": missing,
+                "direct_ignored": rhs is not None,
+            })
+            statuses.append("INCOMPLETE")
+            bucket_results.append(result)
+            continue
+
+        if lhs is None:
+            result.update({
+                "bucket_status": "DIRECT_ONLY",
+                "reason": "NO_COMPLETE_1H_DERIVED_BUCKET",
+            })
+            statuses.append("DIRECT_ONLY")
+            bucket_results.append(result)
+            continue
+        if rhs is None:
+            result.update({
+                "bucket_status": "DIRECT_MISSING",
+                "reason": "NO_DIRECT_VALIDATION_BUCKET",
+            })
+            statuses.append("DIRECT_MISSING")
+            bucket_results.append(result)
+            continue
+
+        matched_buckets += 1
+        different_fields: list[str] = []
         for field in fields:
-            left = int(lhs[field]) if field == "number_of_trades" else lhs[field]
+            left = int(lhs[field]) if field == "number_of_trades" else _decimal_from_text(lhs[field])
             right = int(rhs[field]) if field == "number_of_trades" else _decimal_from_text(rhs[field])
             if left != right:
-                mismatches.append({
-                    "open_time": open_time,
-                    "field": field,
-                    "derived": str(left),
-                    "direct": str(right),
-                })
-                if len(mismatches) >= 100:
-                    break
-        if len(mismatches) >= 100:
-            break
+                different_fields.append(field)
+                if len(mismatches) < 100:
+                    mismatches.append({
+                        "open_time": open_time,
+                        "field": field,
+                        "derived": str(left),
+                        "direct": str(right),
+                    })
+        result["different_fields"] = different_fields
 
-    status = "PASS" if common and not mismatches and not discarded else (
-        "MISMATCH" if mismatches else "INSUFFICIENT_OVERLAP"
-    )
+        derived_deviation = None
+        direct_deviation = None
+        if reference is not None:
+            derived_deviation = _deviation_pct(lhs["close"], reference)
+            direct_deviation = _deviation_pct(rhs["close"], reference)
+            result["derived_deviation_pct"] = (
+                None if derived_deviation is None else str(derived_deviation)
+            )
+            result["direct_deviation_pct"] = (
+                None if direct_deviation is None else str(direct_deviation)
+            )
+
+        if not different_fields:
+            bucket_status = "PASS"
+        elif dataset in {"markPriceKlines", "indexPriceKlines"}:
+            derived_matches = (
+                reference is not None
+                and _within_reference_tolerance(lhs["close"], reference, tolerance_pct)
+            )
+            direct_matches = (
+                reference is not None
+                and _within_reference_tolerance(rhs["close"], reference, tolerance_pct)
+            )
+            bucket_status = (
+                "PASS_WITH_ARCHIVE_ANOMALY"
+                if derived_matches and not direct_matches
+                else "MISMATCH_UNRESOLVED"
+            )
+        elif dataset == "premiumIndexKlines":
+            bucket_status = (
+                "ANOMALY_FLAGGED"
+                if open_time in set(archive_anomaly_buckets)
+                else "UNRESOLVED"
+            )
+        else:
+            bucket_status = "MISMATCH_UNRESOLVED"
+
+        result["bucket_status"] = bucket_status
+        result["reference_tolerance_pct"] = tolerance_pct
+        if bucket_status == "PASS_WITH_ARCHIVE_ANOMALY":
+            anomaly_open_times.append(open_time)
+        statuses.append(bucket_status)
+        bucket_results.append(result)
+
+    if not statuses:
+        overall_status = "INSUFFICIENT_OVERLAP"
+    elif "MISMATCH_UNRESOLVED" in statuses:
+        overall_status = "MISMATCH_UNRESOLVED"
+    elif "UNRESOLVED" in statuses:
+        overall_status = "UNRESOLVED"
+    elif "INCOMPLETE" in statuses:
+        overall_status = "INCOMPLETE"
+    elif "DIRECT_MISSING" in statuses or "DIRECT_ONLY" in statuses:
+        overall_status = "INSUFFICIENT_OVERLAP"
+    elif "PASS_WITH_ARCHIVE_ANOMALY" in statuses:
+        overall_status = "PASS_WITH_ARCHIVE_ANOMALY"
+    elif "ANOMALY_FLAGGED" in statuses:
+        overall_status = "ANOMALY_FLAGGED"
+    elif matched_buckets:
+        overall_status = "PASS"
+    else:
+        overall_status = "INSUFFICIENT_OVERLAP"
+
     return {
         "dataset": dataset,
         "interval": "4h" if interval_ms == 4 * 3_600_000 else "1d",
-        "status": status,
-        "matched_buckets": len(common),
+        "status": overall_status,
+        "reference_tolerance_pct": tolerance_pct,
+        "matched_buckets": matched_buckets,
         "derived_bucket_count": len(derived),
         "direct_bucket_count": len(direct_map),
         "derived_only_count": len(set(derived_map) - set(direct_map)),
         "direct_only_count": len(set(direct_map) - set(derived_map)),
         "discarded_incomplete_bucket_count": len(discarded),
-        "discarded_incomplete_buckets_preview": discarded_summary,
+        "discarded_incomplete_buckets_preview": [
+            {
+                "open_time": item["open_time"],
+                "reason": item["reason"],
+                "missing_open_times": list(item["missing_open_times"]),
+            }
+            for item in discarded[:100]
+        ],
+        "known_gaps": known_gaps,
+        "bucket_results": bucket_results,
+        "anomaly_bucket_open_times_ms": anomaly_open_times,
         "mismatches_preview": mismatches,
+        "bucket_status_counts": {
+            status: statuses.count(status) for status in sorted(set(statuses))
+        },
     }
 
 
@@ -840,13 +1236,27 @@ def _decimal_from_text(value: Any):
 def _build_aggregation_report(
     plan: Sequence[ObjectSpec],
     parsed_by_key: Mapping[str, ParsedCSV],
+    *,
+    tolerance_pct: float = 1.0,
 ) -> list[dict[str, Any]]:
     reports: list[dict[str, Any]] = []
-    for dataset in PRICE_FAMILIES:
-        source_spec = next((
+    source_specs = {
+        dataset: next((
             item for item in plan
             if item.dataset == dataset and item.interval == "1h" and item.role == "primary_1h"
         ), None)
+        for dataset in PRICE_FAMILIES
+    }
+    klines_spec = source_specs.get("klines")
+    klines_source = (
+        parsed_by_key.get(klines_spec.key) if klines_spec is not None else None
+    )
+    anomalies_by_interval: dict[str, set[int]] = {"4h": set(), "1d": set()}
+
+    # Klines, mark and index run first. Klines close is the last 1h contract
+    # price in the bucket and serves as the arbitration reference for mark/index.
+    for dataset in ("klines", "markPriceKlines", "indexPriceKlines"):
+        source_spec = source_specs.get(dataset)
         if source_spec is None:
             continue
         source = parsed_by_key.get(source_spec.key)
@@ -867,9 +1277,51 @@ def _build_aggregation_report(
                     "dataset": dataset, "interval": interval, "status": "MISSING_DIRECT_SAMPLE"
                 })
                 continue
-            reports.append(_compare_derived(
-                source.rows, direct.rows, dataset, milliseconds
-            ))
+            reference_rows = (
+                klines_source.rows
+                if dataset in {"markPriceKlines", "indexPriceKlines"}
+                and klines_source is not None
+                else None
+            )
+            comparison = _compare_derived(
+                source.rows, direct.rows, dataset, milliseconds,
+                klines_rows=reference_rows,
+                tolerance_pct=tolerance_pct,
+            )
+            reports.append(comparison)
+            if dataset in {"markPriceKlines", "indexPriceKlines"}:
+                anomalies_by_interval[interval].update(
+                    comparison.get("anomaly_bucket_open_times_ms", [])
+                )
+
+    # Premium has no independent arbiter. It can only be cross-flagged when
+    # mark or index already identified the same interval bucket as anomalous.
+    dataset = "premiumIndexKlines"
+    source_spec = source_specs.get(dataset)
+    if source_spec is not None:
+        source = parsed_by_key.get(source_spec.key)
+        if source is None:
+            reports.append({"dataset": dataset, "status": "MISSING_PRIMARY_1H"})
+        else:
+            for interval, milliseconds in (("4h", 4 * 3_600_000), ("1d", 24 * 3_600_000)):
+                direct_spec = next((
+                    item for item in plan
+                    if item.dataset == dataset and item.interval == interval
+                    and item.role == f"direct_validation_{interval}"
+                ), None)
+                if direct_spec is None:
+                    continue
+                direct = parsed_by_key.get(direct_spec.key)
+                if direct is None:
+                    reports.append({
+                        "dataset": dataset, "interval": interval, "status": "MISSING_DIRECT_SAMPLE"
+                    })
+                    continue
+                reports.append(_compare_derived(
+                    source.rows, direct.rows, dataset, milliseconds,
+                    tolerance_pct=tolerance_pct,
+                    archive_anomaly_buckets=anomalies_by_interval[interval],
+                ))
     return reports
 
 
@@ -961,6 +1413,9 @@ def run_pilot(
 
             try:
                 record, parsed = _fetch_one(spec, client, store, effective_limits)
+            except _ObjectValidationFailure as exc:
+                objects[cursor] = exc.as_record()
+                raise HostStop(str(exc)) from exc
             except RetryableStop as exc:
                 attempts += 1
                 record = {
@@ -1011,9 +1466,27 @@ def run_pilot(
                 objects[cursor] = {
                     "status": "SCHEMA_MISMATCH",
                     "reason": str(exc),
+                    "failure_class": type(exc).__name__,
+                    "failure_message": str(exc),
+                    "forensics": _empty_forensics(),
                     "object_key": spec.key,
                 }
-                raise HostStop(f"schema/archive validation failed at {spec.key}") from exc
+                raise HostStop(
+                    f"schema/archive validation failed at {spec.key}: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+            except Exception as exc:
+                objects[cursor] = {
+                    "status": "OBJECT_FAILURE",
+                    "reason": str(exc),
+                    "failure_class": type(exc).__name__,
+                    "failure_message": str(exc),
+                    "forensics": _empty_forensics(),
+                    "object_key": spec.key,
+                }
+                raise HostStop(
+                    f"OBJECT_FAILURE at {spec.key}: {type(exc).__name__}: {exc}"
+                ) from exc
 
             objects[cursor] = record
             if record.get("status") == "VERIFIED":
@@ -1045,6 +1518,27 @@ def run_pilot(
     except KeyboardInterrupt:
         stop_reason = "KEYBOARD_INTERRUPT"
         state = "HALTED"
+        if cursor < len(effective_plan) and not isinstance(objects[cursor], Mapping):
+            objects[cursor] = {
+                "status": "PENDING",
+                "reason": stop_reason,
+                "failure_class": "KeyboardInterrupt",
+                "failure_message": stop_reason,
+                "forensics": _empty_forensics(),
+                "object_key": effective_plan[cursor].key,
+            }
+    except Exception as exc:
+        stop_reason = f"UNEXPECTED_ERROR: {type(exc).__name__}: {exc}"
+        state = "HALTED"
+        if cursor < len(effective_plan) and not isinstance(objects[cursor], Mapping):
+            objects[cursor] = {
+                "status": "OBJECT_FAILURE",
+                "reason": str(exc),
+                "failure_class": type(exc).__name__,
+                "failure_message": str(exc),
+                "forensics": _empty_forensics(),
+                "object_key": effective_plan[cursor].key,
+            }
 
     checkpoint["cursor"] = cursor
     checkpoint["objects"] = objects
@@ -1062,7 +1556,16 @@ def run_pilot(
     }
     store.write_json(CHECKPOINT_FILENAME, checkpoint)
 
-    aggregation = _build_aggregation_report(effective_plan, parsed_by_key)
+    aggregation = _build_aggregation_report(
+        effective_plan, parsed_by_key,
+        tolerance_pct=effective_limits.reference_tolerance_pct,
+    )
+    known_gaps = [
+        gap for item in aggregation for gap in item.get("known_gaps", [])
+    ]
+    checkpoint["aggregation_validation"] = aggregation
+    checkpoint["known_gaps"] = known_gaps
+    store.write_json(CHECKPOINT_FILENAME, checkpoint)
     report = {
         "schema_version": 1,
         "pilot_type": "usdm_public_archive_offline_validation",
@@ -1077,6 +1580,8 @@ def run_pilot(
         "cursor": cursor,
         "objects": objects,
         "aggregation_validation": aggregation,
+        "known_gaps": known_gaps,
+        "reference_tolerance_pct": effective_limits.reference_tolerance_pct,
         "output_checkpoint": CHECKPOINT_FILENAME,
         "generated_at_utc": _utc_now(wall_clock).isoformat(),
     }
@@ -1105,6 +1610,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--deadline-seconds", type=float, default=MAX_DEADLINE_HARD_CAP_SECONDS)
     parser.add_argument("--timeout-seconds", type=float, default=MAX_TIMEOUT_HARD_CAP_SECONDS)
     parser.add_argument("--max-zip-bytes", type=int, default=MAX_ZIP_HARD_CAP_BYTES)
+    parser.add_argument(
+        "--reference-tolerance-pct", type=float, default=1.0,
+        help="maximum close-price deviation from contract klines for mark/index arbitration",
+    )
     args = parser.parse_args(argv)
     if not args.pilot:
         parser.error("only --pilot is implemented in this implementation step")
@@ -1114,6 +1623,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             deadline_seconds=args.deadline_seconds,
             timeout_seconds=args.timeout_seconds,
             max_zip_bytes=args.max_zip_bytes,
+            reference_tolerance_pct=args.reference_tolerance_pct,
         )
         report = run_pilot(
             args.output_dir,
