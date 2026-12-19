@@ -508,7 +508,7 @@ class ForensicFailureTests(unittest.TestCase):
 
     def test_schema_mismatch_keeps_zip_and_records_header_columns_rows_and_exact_cause(self):
         spec = one_spec("klines")
-        payload = make_zip("bad,header,with,four\\n1,2,3,4\\n")
+        payload = make_zip("bad,header,with,four\n1,2,3,4\n")
         temp, report, checkpoint = self._run_failure(spec, routes_for(spec, zip_payload=payload))
         record = report["objects"][0]
         self.assertEqual(record["status"], "SCHEMA_MISMATCH")
@@ -534,7 +534,7 @@ class ForensicFailureTests(unittest.TestCase):
         payload = make_zip(csv_for(spec))
         routes = {
             spec.checksum_url: fetch.HTTPResponse(
-                200, {}, f"{'0' * 64}  {spec.filename}\\n".encode("ascii")
+                200, {}, f"{'0' * 64}  {spec.filename}\n".encode("ascii")
             ),
             spec.url: fetch.HTTPResponse(200, {}, payload),
         }
@@ -551,9 +551,9 @@ class ForensicFailureTests(unittest.TestCase):
         csv_text = (
             "create_time,symbol,sum_open_interest,sum_open_interest_value,"
             "count_toptrader_long_short_ratio,sum_toptrader_long_short_ratio,"
-            "count_long_short_ratio,sum_taker_long_short_vol_ratio\\n"
-            "2026-11-01 00:00:00,BTCUSDT,1,2,3,4,5,6\\n"
-            "2026-11-01 00:00:00,BTCUSDT,99,2,3,4,5,6\\n"
+            "count_long_short_ratio,sum_taker_long_short_vol_ratio\n"
+            "2026-11-01 00:00:00,BTCUSDT,1,2,3,4,5,6\n"
+            "2026-11-01 00:00:00,BTCUSDT,99,2,3,4,5,6\n"
         )
         payload = make_zip(csv_text)
         temp, report, checkpoint = self._run_failure(spec, routes_for(spec, zip_payload=payload))
