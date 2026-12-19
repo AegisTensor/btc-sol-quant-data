@@ -94,6 +94,8 @@ class TimestampTests(unittest.TestCase):
             "2024-01-01T00:00:00.000001Z",
             "2024-01-01T00:00:00.123456+00:00",
             "2024-01-01 00:00:00.000999",
+            "2024-01-01T00:00:00.0000001Z",
+            "2024-01-01T00:00:00.1230001Z",
         ):
             with self.assertRaises(ValueError):
                 core.normalize_timestamp(value)
