@@ -836,20 +836,24 @@ def _build_aggregation_report(
 ) -> list[dict[str, Any]]:
     reports: list[dict[str, Any]] = []
     for dataset in PRICE_FAMILIES:
-        source_spec = next(
+        source_spec = next((
             item for item in plan
             if item.dataset == dataset and item.interval == "1h" and item.role == "primary_1h"
-        )
+        ), None)
+        if source_spec is None:
+            continue
         source = parsed_by_key.get(source_spec.key)
         if source is None:
             reports.append({"dataset": dataset, "status": "MISSING_PRIMARY_1H"})
             continue
         for interval, milliseconds in (("4h", 4 * 3_600_000), ("1d", 24 * 3_600_000)):
-            direct_spec = next(
+            direct_spec = next((
                 item for item in plan
                 if item.dataset == dataset and item.interval == interval
                 and item.role == f"direct_validation_{interval}"
-            )
+            ), None)
+            if direct_spec is None:
+                continue
             direct = parsed_by_key.get(direct_spec.key)
             if direct is None:
                 reports.append({
