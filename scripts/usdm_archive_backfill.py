@@ -29,14 +29,17 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 import usdm_archive_core as core
 import usdm_archive_fetch as fetch
 
-PIPELINE_VERSION = "usdm_archive_backfill/1.0"
-CHECKPOINT_SCHEMA_VERSION = 1
+PIPELINE_VERSION = "usdm_archive_backfill/1.1"
+CHECKPOINT_SCHEMA_VERSION = 2
 ROOT = "data/futures/um"
 MANIFEST_PATH = f"{ROOT}/manifest.json"
 CHECKPOINT_PATH = "state/usdm_ingestion_checkpoint.json"
 SUMMARY_PATH = "reports/futures_um_ingestion_summary.json"
 GATE_JSON_PATH = "reports/futures_um_data_status.json"
 GATE_MD_PATH = "reports/futures_um_data_status.md"
+ARBITRATION_REPORT_PATH = "reports/futures_um_arbitration_{symbol}.json"
+METRICS_PROFILE_REPORT_PATH = "reports/futures_um_metrics_column_profiles_{symbol}.json"
+ARBITRATION_INPUTS_PATH = "state/usdm_arbitration_inputs_{symbol}.json"
 
 PRICE_FAMILIES = tuple(fetch.PRICE_FAMILIES)
 PRICE_OUTPUT_DIRS = {
@@ -603,7 +606,169 @@ def _fetch_verified(
 def _relative(dataset: str, interval: str, symbol: str) -> str:
     if dataset == "fundingRate":
         return f"{ROOT}/funding_rate/{interval}/{symbol}.csv"
+    if dataset == "metrics":
+        return f"{ROOT}/metrics/{interval}/{symbol}.csv"
     return f"{ROOT}/{PRICE_OUTPUT_DIRS[dataset]}/{interval}/{symbol}.csv"
+
+
+def _plan_item(spec: fetch.ObjectSpec) -> list[Any]:
+    """Compact checkpoint representation; symbol is stored once at the root."""
+    return [spec.dataset, spec.period, spec.when.isoformat(), spec.interval, spec.role]
+
+
+def _compact_boundary(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if not value:
+        return None
+    return {
+        key: value.get(key)
+        for key in (
+            "granularity", "source", "scope_start_month", "scope_end_month",
+            "first_available_month", "last_available_month",
+            "first_confidence", "last_confidence",
+        )
+    } | {"probe_count": len(value.get("probes") or [])}
+
+
+def _compact_object_record(
+    spec: fetch.ObjectSpec, record: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Keep only the stable per-object audit fields in checkpoint and manifest."""
+    compact: dict[str, Any] = {
+        "symbol": spec.symbol, "dataset": spec.dataset, "period": spec.period,
+        "period_start": spec.when.isoformat(), "interval": spec.interval,
+        "role": spec.role, "object_key": spec.key, "status": record.get("status"),
+    }
+    row_count = record.get(
+        "row_count",
+        record.get("row_count_after_dedup", record.get("column_profile_row_count")),
+    )
+    if row_count is not None:
+        compact["rows"] = int(row_count)
+    for source, target in (
+        ("checksum_expected_sha256", "checksum_expected_sha256"),
+        ("source_zip_sha256", "source_zip_sha256"),
+        ("checksum_verified", "checksum_verified"),
+        ("zip_bytes", "zip_bytes"),
+        ("first_timestamp_ms", "first_timestamp_ms"),
+        ("last_timestamp_ms", "last_timestamp_ms"),
+        ("source_timestamp_unit", "source_timestamp_unit"),
+        ("duplicate_exact_count", "duplicate_exact_count"),
+        ("downloaded_at_utc", "downloaded_at_utc"),
+    ):
+        if record.get(source) is not None:
+            compact[target] = record[source]
+    if record.get("status") == "ABSENT_CONFIRMED":
+        compact["gap"] = {
+            "dataset": spec.dataset, "date": spec.when.isoformat(),
+            "source": "checksum",
+            "reason": record.get("reason", "CHECKSUM_SIDECAR_HTTP_404"),
+        }
+    return compact
+
+
+def _arbitration_inputs_path(symbol: str) -> str:
+    return ARBITRATION_INPUTS_PATH.format(symbol=symbol)
+
+
+def _arbitration_report_path(symbol: str) -> str:
+    return ARBITRATION_REPORT_PATH.format(symbol=symbol)
+
+
+def _metrics_profile_report_path(symbol: str) -> str:
+    return METRICS_PROFILE_REPORT_PATH.format(symbol=symbol)
+
+
+def _save_arbitration_rows(
+    store: fetch.OutputStore, spec: fetch.ObjectSpec, rows: Sequence[Mapping[str, Any]],
+) -> None:
+    relative = _arbitration_inputs_path(spec.symbol)
+    path = store.safe_path(relative)
+    payload = store.read_json(relative) if path.exists() else {
+        "schema_version": 1, "symbol": spec.symbol, "sources": {},
+    }
+    payload.setdefault("sources", {})[spec.key] = list(rows)
+    store.write_json(relative, payload)
+
+
+def _upsert_metrics_column_profile(
+    store: fetch.OutputStore, symbol: str, day: date,
+    column_status: Mapping[str, str],
+) -> dict[str, Any]:
+    """Persist per-day column states as adjacent equal-state date ranges."""
+    relative = _metrics_profile_report_path(symbol)
+    path = store.safe_path(relative)
+    previous = store.read_json(relative) if path.exists() else {
+        "schema_version": 1, "pipeline_version": PIPELINE_VERSION,
+        "symbol": symbol, "columns": list(core.METRICS_COLUMNS[2:]), "runs": [],
+    }
+    daily: dict[str, dict[str, str]] = {}
+    for run in previous.get("runs", []):
+        start = date.fromisoformat(run["start_date"])
+        end = date.fromisoformat(run["end_date"])
+        cursor = start
+        while cursor <= end:
+            daily[cursor.isoformat()] = dict(run["columns"])
+            cursor += timedelta(days=1)
+    states = {column: str(column_status[column]) for column in core.METRICS_COLUMNS[2:]}
+    daily[day.isoformat()] = states
+    runs: list[dict[str, Any]] = []
+    for label, states_for_day in sorted(daily.items()):
+        current_day = date.fromisoformat(label)
+        if (
+            runs and runs[-1]["columns"] == states_for_day
+            and date.fromisoformat(runs[-1]["end_date"]) + timedelta(days=1) == current_day
+        ):
+            runs[-1]["end_date"] = label
+            runs[-1]["days"] += 1
+        else:
+            runs.append({
+                "start_date": label, "end_date": label,
+                "days": 1, "columns": states_for_day,
+            })
+    report = {
+        "schema_version": 1, "pipeline_version": PIPELINE_VERSION,
+        "symbol": symbol, "columns": list(core.METRICS_COLUMNS[2:]),
+        "day_count": len(daily), "run_count": len(runs), "runs": runs,
+    }
+    store.write_json(relative, report)
+    raw = store.safe_path(relative).read_bytes()
+    return {"path": relative, "sha256": _sha(raw), "bytes": len(raw),
+            "day_count": len(daily), "run_count": len(runs)}
+
+
+def _arbitration_summary(
+    detail: Mapping[str, Any], report_bytes: bytes, report_path: str,
+) -> dict[str, Any]:
+    validations = list(detail.get("validation") or [])
+    validation_status_counts: dict[str, int] = defaultdict(int)
+    bucket_status_counts: dict[str, int] = defaultdict(int)
+    bucket_count = flagged_bucket_count = large_count = 0
+    for report in validations:
+        validation_status_counts[str(report.get("status", "UNKNOWN"))] += 1
+        buckets = report.get("bucket_results") or []
+        bucket_count += len(buckets)
+        for bucket in buckets:
+            status = str(bucket.get("bucket_status", "UNKNOWN"))
+            bucket_status_counts[status] += 1
+            if bucket.get("reference_deviation_flags"):
+                flagged_bucket_count += 1
+            if "REFERENCE_DEVIATION_LARGE" in (bucket.get("reference_deviation_flags") or []):
+                large_count += 1
+    return {
+        "status": detail.get("status", "NOT_RUN"),
+        "sample_month": detail.get("sample_month"),
+        "selection_policy": detail.get("selection_policy"),
+        "sample_month_count_per_symbol": 1,
+        "validation_count": len(validations),
+        "validation_status_counts": dict(sorted(validation_status_counts.items())),
+        "bucket_count": bucket_count,
+        "bucket_status_counts": dict(sorted(bucket_status_counts.items())),
+        "flagged_bucket_count": flagged_bucket_count,
+        "reference_deviation_large_bucket_count": large_count,
+        "details_path": report_path,
+        "details_bytes": len(report_bytes),
+        "details_sha256": _sha(report_bytes),
+    }
 
 
 def _read_csv(path: Path) -> tuple[list[str], list[dict[str, str]]]:
@@ -674,7 +839,7 @@ def _process(
             seen[stamp] = row
         rows = [seen[key] for key in sorted(seen)]
         if spec.role.startswith("direct_validation_"):
-            record["validation_rows"] = rows
+            _save_arbitration_rows(store, spec, rows)
             record["row_count"] = len(rows)
         else:
             output = _upsert_csv(store, _relative(spec.dataset, "1h", spec.symbol),
@@ -693,22 +858,15 @@ def _process(
                                  METRICS_FIELDS, rows, ("symbol", "open_time"))
             record.setdefault("metrics_outputs", {})[interval] = output
         timestamps = [core.normalize_timestamp(row["create_time"]) for row in parsed.rows]
-        profile = {
-            "date": spec.when.isoformat(),
-            "source_timestamp_unit": record.get("source_timestamp_unit"),
-            "row_count_before_dedup": record.get("row_count_before_dedup"),
-            "row_count_after_dedup": record.get("row_count_after_dedup"),
-            "duplicate_exact_count": record.get("duplicate_exact_count", 0),
-            "duplicate_keys": record.get("duplicate_keys", []),
-            "first_event_time_ms": min(timestamps), "last_event_time_ms": max(timestamps),
-            "column_profile_row_count": record.get("column_profile_row_count"),
-            "column_fill_counts": record.get("column_fill_counts", {}),
-            "column_status": record.get("column_status", {}),
-            "column_availability": record.get("column_availability", {}),
-        }
-        checkpoint.setdefault("metrics_day_profiles", {})[spec.when.isoformat()] = profile
-        record.update({"row_count": len(parsed.rows), "metrics_profile": profile,
-                       "first_timestamp_ms": min(timestamps), "last_timestamp_ms": max(timestamps)})
+        profile_summary = _upsert_metrics_column_profile(
+            store, spec.symbol, spec.when, record.get("column_status", {})
+        )
+        record.update({
+            "row_count": len(parsed.rows),
+            "first_timestamp_ms": min(timestamps),
+            "last_timestamp_ms": max(timestamps),
+            "metrics_profile_report": profile_summary,
+        })
         return
 
     if spec.dataset == "fundingRate":
@@ -800,13 +958,26 @@ def _arbitrate_sample(
     store: fetch.OutputStore, symbol: str, sample: date | None,
     plan: Sequence[fetch.ObjectSpec], records: Sequence[Mapping[str, Any] | None],
 ) -> dict[str, Any]:
+    report_path = _arbitration_report_path(symbol)
     if sample is None:
-        return {"status": "NOT_RUN", "reason": "NO_CLOSED_MONTH_IN_RANGE", "sample_month": None}
+        detail = {
+            "schema_version": 1, "pipeline_version": PIPELINE_VERSION,
+            "symbol": symbol, "status": "NOT_RUN",
+            "reason": "NO_CLOSED_MONTH_IN_RANGE", "sample_month": None,
+            "validation": [],
+        }
+        store.write_json(report_path, detail)
+        return _arbitration_summary(detail, store.safe_path(report_path).read_bytes(), report_path)
     direct = {
         (spec.dataset, spec.interval): record
         for spec, record in zip(plan, records)
         if spec.when == sample and spec.role.startswith("direct_validation_")
     }
+    inputs_path = store.safe_path(_arbitration_inputs_path(symbol))
+    cached_sources = (
+        store.read_json(_arbitration_inputs_path(symbol)).get("sources", {})
+        if inputs_path.exists() else {}
+    )
     specs: list[fetch.ObjectSpec] = []
     parsed: dict[str, core.ParsedCSV] = {}
     start_ms = int(datetime.combine(sample, time.min, tzinfo=timezone.utc).timestamp() * 1000)
@@ -828,7 +999,7 @@ def _arbitrate_sample(
             specs.append(direct_spec)
             record = direct.get((dataset, interval))
             if isinstance(record, Mapping) and record.get("status") == "PRESENT_VERIFIED":
-                validation_rows = record.get("validation_rows") or []
+                validation_rows = cached_sources.get(direct_spec.key) or []
                 if validation_rows:
                     parsed[direct_spec.key] = core.ParsedCSV(
                         dataset, tuple(validation_rows[0].keys()), tuple(validation_rows), False, symbol
@@ -848,12 +1019,16 @@ def _arbitrate_sample(
         {"dataset": report.get("dataset"), "interval": report.get("interval"), **item}
         for report in reports for item in report.get("reference_deviation_large_buckets", [])
     ]
-    return {
-        "status": state, "sample_month": sample.strftime("%Y-%m"),
+    detail = {
+        "schema_version": 1, "pipeline_version": PIPELINE_VERSION,
+        "symbol": symbol, "status": state,
+        "sample_month": sample.strftime("%Y-%m"),
         "selection_policy": "middle publishable closed month in requested range; one sample month per symbol",
-        "sample_month_count_per_symbol": 1, "validation": reports,
+        "validation": reports,
         "reference_deviation_large_buckets": large,
     }
+    store.write_json(report_path, detail)
+    return _arbitration_summary(detail, store.safe_path(report_path).read_bytes(), report_path)
 
 
 def _outputs_manifest(store: fetch.OutputStore) -> list[dict[str, Any]]:
@@ -962,7 +1137,20 @@ def _restore_plan(checkpoint: Mapping[str, Any]) -> tuple[fetch.ObjectSpec, ...]
     raw = checkpoint.get("plan")
     if not isinstance(raw, list) or not raw:
         raise BackfillPlanError("checkpoint plan is missing")
-    return tuple(_spec_from_json(item) for item in raw)
+    symbol = str(checkpoint.get("symbol"))
+    restored = []
+    for item in raw:
+        if isinstance(item, list) and len(item) == 5:
+            dataset, period, when, interval, role = item
+            restored.append(fetch.ObjectSpec(
+                symbol, str(dataset), str(period), date.fromisoformat(str(when)),
+                interval, str(role),
+            ))
+        elif isinstance(item, Mapping):
+            restored.append(_spec_from_json(item))
+        else:
+            raise BackfillPlanError("checkpoint plan item is invalid")
+    return tuple(restored)
 
 
 def run_backfill(
@@ -1019,17 +1207,17 @@ def run_backfill(
             raise BackfillPlanError("plan is empty or contains wrong symbol")
         plan_payload = {
             "symbol": symbol, "from": first.strftime("%Y-%m"), "to": last.strftime("%Y-%m"),
-            "plan": [spec.as_json() for spec in plan], "pending_publication": pending,
+            "plan": [_plan_item(spec) for spec in plan], "pending_publication": pending,
             "sample_month": sample.isoformat() if sample else None,
         }
         plan_hash = _sha(json.dumps(plan_payload, sort_keys=True, separators=(",", ":")).encode("utf-8"))
         checkpoint = {
             "schema_version": CHECKPOINT_SCHEMA_VERSION, "pipeline_version": PIPELINE_VERSION,
             "symbol": symbol, "from": first.strftime("%Y-%m"), "to": last.strftime("%Y-%m"),
-            "plan_sha256": plan_hash, "plan": [spec.as_json() for spec in plan],
+            "plan_sha256": plan_hash, "plan": [_plan_item(spec) for spec in plan],
             "pending_publication": pending, "sample_month": sample.isoformat() if sample else None,
-            "cursor": 0, "objects": [None for _ in plan], "metrics_day_profiles": {},
-            "probe_cache": {}, "boundary_discovery": None,
+            "cursor": 0, "objects": [None for _ in plan],
+            "boundary_discovery": None,
             "created_at_utc": now.isoformat(), "updated_at_utc": now.isoformat(),
         }
     if len(checkpoint.get("objects", [])) != len(plan):
@@ -1039,7 +1227,8 @@ def run_backfill(
     client = fetch.ArchiveHTTPClient(
         transport or fetch.UrllibTransport(), fetch_limits, budget, stop_requested=stop_requested,
     )
-    cache = dict(checkpoint.get("probe_cache") or {})
+    # Per-run cache is deliberately ephemeral; the durable checkpoint stays compact.
+    cache: dict[str, dict[str, Any]] = {}
     probes: list[dict[str, Any]] = []
     bytes_downloaded = 0
     started = wall_clock().astimezone(timezone.utc)
@@ -1051,11 +1240,11 @@ def run_backfill(
             anchor = min(last, scope_end)
             if anchor < SEARCH_FLOOR:
                 anchor = SEARCH_FLOOR
-            checkpoint["boundary_discovery"] = discover_klines_bounds(
+            boundary = discover_klines_bounds(
                 symbol, anchor, scope_end, client, wall_clock=wall_clock,
                 probe_cache=cache, probes=probes,
             )
-            checkpoint["probe_cache"] = cache
+            checkpoint["boundary_discovery"] = _compact_boundary(boundary)
             checkpoint["updated_at_utc"] = wall_clock().astimezone(timezone.utc).isoformat()
             store.write_json(CHECKPOINT_PATH, checkpoint)
 
@@ -1071,10 +1260,9 @@ def run_backfill(
                 assert parsed is not None
                 _process(spec, parsed, record, store, checkpoint)
                 bytes_downloaded += int(record.get("zip_bytes") or 0)
-            objects[index] = record
+            objects[index] = _compact_object_record(spec, record)
             checkpoint["cursor"] = index + 1
             checkpoint["objects"] = objects
-            checkpoint["probe_cache"] = cache
             checkpoint["updated_at_utc"] = wall_clock().astimezone(timezone.utc).isoformat()
             checkpoint["execution"] = {
                 "started_at_utc": started.isoformat(), "requests_used": budget.request_count,
@@ -1092,7 +1280,6 @@ def run_backfill(
     ) as exc:
         run_status = "HALTED"
         stop_reason = f"{type(exc).__name__}: {exc}"
-        checkpoint["probe_cache"] = cache
         checkpoint["updated_at_utc"] = wall_clock().astimezone(timezone.utc).isoformat()
         checkpoint["last_stop_reason"] = stop_reason
         checkpoint["last_execution"] = {
@@ -1103,7 +1290,6 @@ def run_backfill(
         store.write_json(CHECKPOINT_PATH, checkpoint)
     except KeyboardInterrupt:
         run_status, stop_reason = "HALTED", "KEYBOARD_INTERRUPT"
-        checkpoint["probe_cache"] = cache
         store.write_json(CHECKPOINT_PATH, checkpoint)
 
     gaps = _finalize_price(store, symbol)
@@ -1122,18 +1308,22 @@ def run_backfill(
     generated = wall_clock().astimezone(timezone.utc).isoformat()
     series = _gate_series(outputs, checkpoint["objects"], gaps)
     source_records = [dict(x) for x in checkpoint["objects"] if isinstance(x, Mapping)]
-    anomalies = []
-    for report in arbitration.get("validation", []):
-        for bucket in report.get("bucket_results", []):
-            flags = bucket.get("reference_deviation_flags", [])
-            if flags or bucket.get("bucket_status") not in {"PASS", "INCOMPLETE"}:
-                anomalies.append({
-                    "dataset": report.get("dataset"), "interval": report.get("interval"),
-                    "open_time_ms": bucket.get("open_time_ms"),
-                    "bucket_status": bucket.get("bucket_status"),
-                    "reference_deviation_pct": bucket.get("reference_deviation_pct"),
-                    "flags": flags,
-                })
+    anomalies = {
+        "flagged_bucket_count": arbitration.get("flagged_bucket_count", 0),
+        "reference_deviation_large_bucket_count": arbitration.get(
+            "reference_deviation_large_bucket_count", 0
+        ),
+        "bucket_status_counts": arbitration.get("bucket_status_counts", {}),
+    }
+    metrics_profile_path = _metrics_profile_report_path(symbol)
+    metrics_profile_file = store.safe_path(metrics_profile_path)
+    metrics_profile_artifact = None
+    if metrics_profile_file.exists():
+        profile_bytes = metrics_profile_file.read_bytes()
+        metrics_profile_artifact = {
+            "path": metrics_profile_path, "bytes": len(profile_bytes),
+            "sha256": _sha(profile_bytes),
+        }
     manifest = {
         "schema_version": 1, "pipeline_version": PIPELINE_VERSION,
         "market": "USD_M", "contract_type": "USDT_M_PERPETUAL",
@@ -1144,18 +1334,12 @@ def run_backfill(
         "git_commit": os.environ.get("GITHUB_SHA"), "run_id": os.environ.get("GITHUB_RUN_ID"),
         "primary_source_interval": "1h", "boundary_discovery": checkpoint.get("boundary_discovery"),
         "family_coverage": coverage, "objects": source_records,
-        "source_zip_hashes": [{
-            "object_key": x.get("object_key"), "dataset": x.get("dataset"),
-            "period_start": x.get("period_start"),
-            "checksum_expected_sha256": x.get("checksum_expected_sha256"),
-            "source_zip_sha256": x.get("source_zip_sha256"),
-            "checksum_verified": x.get("checksum_verified", False),
-            "downloaded_at_utc": x.get("downloaded_at_utc"), "zip_bytes": x.get("zip_bytes"),
-        } for x in source_records if x.get("status") == "PRESENT_VERIFIED"],
+        "source_zip_count": sum(
+            1 for x in source_records if x.get("status") == "PRESENT_VERIFIED"
+            and x.get("source_zip_sha256")
+        ),
         "outputs": outputs,
-        "metrics_daily_profiles": [
-            x for _, x in sorted(checkpoint.get("metrics_day_profiles", {}).items())
-        ],
+        "metrics_column_profiles": metrics_profile_artifact,
         "pending_publication": pending, "known_gaps": gaps, "anomalies": anomalies,
         "arbitration_sample": arbitration,
         "aggregation": {
@@ -1196,15 +1380,16 @@ def run_backfill(
             gate["warnings"].append(warning)
         if gate["status"] == "CURRENT":
             gate["status"] = "DEGRADED"
-    for profile in checkpoint.get("metrics_day_profiles", {}).values():
-        profile_date = profile.get("date", "unknown")
-        for column, state in profile.get("column_status", {}).items():
-            if state in {"EMPTY", "PARTIAL"}:
-                warning = f"metrics_column_{state.lower()}:{profile_date}:{column}"
-                if warning not in gate["warnings"]:
-                    gate["warnings"].append(warning)
-                if gate["status"] == "CURRENT":
-                    gate["status"] = "DEGRADED"
+    if metrics_profile_file.exists():
+        for run in store.read_json(metrics_profile_path).get("runs", []):
+            start_date, end_date = run.get("start_date"), run.get("end_date")
+            for column, state in run.get("columns", {}).items():
+                if state in {"EMPTY", "PARTIAL"}:
+                    warning = f"metrics_column_{state.lower()}:{column}:{start_date}..{end_date}"
+                    if warning not in gate["warnings"]:
+                        gate["warnings"].append(warning)
+                    if gate["status"] == "CURRENT":
+                        gate["status"] = "DEGRADED"
     if pending and gate["status"] == "CURRENT":
         gate["status"] = "DEGRADED"
     manifest["data_gate_usdm"] = gate
@@ -1218,6 +1403,29 @@ def run_backfill(
         for x in checkpoint["objects"]
     ):
         run_status = "COMPLETE_WITH_ABSENCES"
+    checkpoint["updated_at_utc"] = finished
+    checkpoint["last_execution"] = {
+        "started_at_utc": started.isoformat(), "finished_at_utc": finished,
+        "requests_used": budget.request_count, "bytes_downloaded": bytes_downloaded,
+        "status": run_status, "stop_reason": stop_reason,
+    }
+    store.write_json(CHECKPOINT_PATH, checkpoint)
+
+    measured_paths = [item["path"] for item in outputs]
+    measured_paths.extend([
+        MANIFEST_PATH, CHECKPOINT_PATH, GATE_JSON_PATH, GATE_MD_PATH,
+        _arbitration_report_path(symbol), _arbitration_inputs_path(symbol),
+    ])
+    if metrics_profile_file.exists():
+        measured_paths.append(metrics_profile_path)
+    file_sizes = []
+    for relative in dict.fromkeys(measured_paths):
+        file_path = store.safe_path(relative)
+        if file_path.exists() and file_path.is_file():
+            raw = file_path.read_bytes()
+            file_sizes.append({
+                "path": relative, "bytes": len(raw), "sha256": _sha(raw),
+            })
     summary = {
         "schema_version": 1, "pipeline_version": PIPELINE_VERSION,
         "status": run_status, "symbol": symbol,
@@ -1233,15 +1441,9 @@ def run_backfill(
         "cursor": checkpoint.get("cursor", 0), "stop_reason": stop_reason,
         "data_gate_usdm": gate, "manifest_path": MANIFEST_PATH,
         "checkpoint_path": CHECKPOINT_PATH, "outputs": outputs,
+        "output_file_sizes": file_sizes, "summary_self_size_excluded": True,
     }
     store.write_json(SUMMARY_PATH, summary)
-    checkpoint["updated_at_utc"] = finished
-    checkpoint["last_execution"] = {
-        "started_at_utc": started.isoformat(), "finished_at_utc": finished,
-        "requests_used": budget.request_count, "bytes_downloaded": bytes_downloaded,
-        "status": run_status, "stop_reason": stop_reason,
-    }
-    store.write_json(CHECKPOINT_PATH, checkpoint)
     return summary
 
 
