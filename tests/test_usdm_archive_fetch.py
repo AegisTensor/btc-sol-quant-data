@@ -11,6 +11,7 @@ import unittest
 import urllib.request
 import zipfile
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -114,6 +115,83 @@ def limits(**overrides):
     }
     values.update(overrides)
     return fetch.FetchLimits(**values)
+
+
+
+PILOT_ETH_MONTH = date(2021, 9, 1)
+
+
+def _price_hourly_records(start_ms):
+    records = []
+    for hour in range(24):
+        open_price = 100 + hour
+        records.append({
+            "open_time": start_ms + hour * 3_600_000,
+            "open": str(open_price),
+            "high": str(open_price + 2),
+            "low": str(open_price - 1),
+            "close": str(open_price + 1),
+            "volume": "1",
+            "close_time": start_ms + (hour + 1) * 3_600_000 - 1,
+            "quote_asset_volume": "10",
+            "number_of_trades": "2",
+            "taker_buy_base_asset_volume": "0.5",
+            "taker_buy_quote_asset_volume": "5",
+            "ignore": "0",
+        })
+    return records
+
+
+def _aggregate_price_records(hourly, interval_hours):
+    aggregated = []
+    for offset in range(0, len(hourly), interval_hours):
+        group = hourly[offset:offset + interval_hours]
+        if len(group) != interval_hours:
+            continue
+        aggregated.append({
+            "open_time": group[0]["open_time"],
+            "open": group[0]["open"],
+            "high": str(max(Decimal(row["high"]) for row in group)),
+            "low": str(min(Decimal(row["low"]) for row in group)),
+            "close": group[-1]["close"],
+            "volume": str(sum(Decimal(row["volume"]) for row in group)),
+            "close_time": group[-1]["close_time"],
+            "quote_asset_volume": str(sum(Decimal(row["quote_asset_volume"]) for row in group)),
+            "number_of_trades": str(sum(int(row["number_of_trades"]) for row in group)),
+            "taker_buy_base_asset_volume": str(sum(Decimal(row["taker_buy_base_asset_volume"]) for row in group)),
+            "taker_buy_quote_asset_volume": str(sum(Decimal(row["taker_buy_quote_asset_volume"]) for row in group)),
+            "ignore": "0",
+        })
+    return aggregated
+
+
+def _price_records_csv(records):
+    fields = (
+        "open_time", "open", "high", "low", "close", "volume", "close_time",
+        "quote_asset_volume", "number_of_trades", "taker_buy_base_asset_volume",
+        "taker_buy_quote_asset_volume", "ignore",
+    )
+    return "\n".join(",".join(str(row[field]) for field in fields) for row in records) + "\n"
+
+
+def _csv_for_eth_pilot_object(spec, start_ms):
+    if spec.dataset in fetch.PRICE_FAMILIES:
+        hourly = _price_hourly_records(start_ms)
+        if spec.interval == "1h":
+            records = hourly
+        elif spec.interval == "4h":
+            records = _aggregate_price_records(hourly, 4)
+        elif spec.interval == "1d":
+            records = _aggregate_price_records(hourly, 24)
+        else:
+            raise AssertionError(f"unexpected price interval: {spec.interval}")
+        return _price_records_csv(records)
+    if spec.dataset == "fundingRate":
+        return (
+            "calc_time,funding_interval_hours,last_funding_rate\n"
+            f"{start_ms},8,0.00010000\n"
+        )
+    raise AssertionError(f"unexpected non-missing fixture dataset: {spec.dataset}")
 
 
 class PilotPlanningTests(unittest.TestCase):
@@ -379,32 +457,36 @@ class ArchiveObjectTests(unittest.TestCase):
         self.assertEqual(record["status"], "ABSENT_CONFIRMED")
         self.assertTrue(record["absence_expected_by_launch_date"])
         self.assertFalse(record["absence_blocks_pilot"])
-        self.assertEqual(record["availability_start_date"], "2020-09-14")
+        self.assertEqual(record["contract_launch_date"], "2020-09-14")
+        self.assertEqual(record["contract_launch_date_source_type"], "non_official_market_history")
+        self.assertFalse(record["contract_launch_date_source_official"])
         self.assertEqual(record["archive_period_end_date"], "2020-08-31")
         self.assertEqual(report["cursor"], 1)
         self.assertEqual(checkpoint["symbol"], "SOLUSDT")
         self.assertEqual(len(transport.calls), 1)
 
-    def test_postlaunch_checksum_404_is_unexpected_and_halts(self):
+    def test_postlaunch_metrics_checksum_404_does_not_stop_and_is_grouped_in_report(self):
         spec = fetch.ObjectSpec(
-            "SOLUSDT", "klines", "monthly", date(2020, 10, 1), "1h", "primary_1h"
+            "ETHUSDT", "metrics", "daily", date(2021, 9, 27), None, "metrics_5m"
         )
         transport = FakeTransport({
             spec.checksum_url: fetch.HTTPResponse(404, {}, b""),
         })
         with tempfile.TemporaryDirectory() as temp:
             report = fetch.run_pilot(
-                temp, symbol="SOLUSDT", transport=transport, plan=(spec,),
+                temp, symbol="ETHUSDT", transport=transport, plan=(spec,),
                 limits=limits(max_requests=12),
-                wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
+                wall_clock=lambda: datetime(2021, 10, 1, tzinfo=timezone.utc),
             )
         record = report["objects"][0]
-        self.assertEqual(report["status"], "HALTED")
-        self.assertEqual(record["status"], "ABSENT_UNEXPECTED")
-        self.assertFalse(record["absence_expected_by_launch_date"])
-        self.assertTrue(record["absence_blocks_pilot"])
-        self.assertEqual(report["cursor"], 0)
-        self.assertIn("availability starts 2020-09-14", report["stop_reason"])
+        self.assertEqual(report["status"], "COMPLETE_WITH_ABSENCES")
+        self.assertEqual(record["status"], "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE")
+        self.assertEqual(record["reason"], "CHECKSUM_404_DATASET_NOT_YET_PUBLISHED_OR_UNAVAILABLE")
+        self.assertFalse(record["absence_blocks_pilot"])
+        self.assertEqual(record["contract_launch_date"], "2019-11-29")
+        grouped = report["absences_by_symbol_and_dataset"]["ETHUSDT"]["metrics"]
+        self.assertEqual(len(grouped), 1)
+        self.assertEqual(grouped[0]["period_start"], "2021-09-27")
         self.assertEqual(len(transport.calls), 1)
 
     def test_zip_404_after_successful_checksum_is_inconsistent_and_halts(self):
@@ -424,6 +506,69 @@ class ArchiveObjectTests(unittest.TestCase):
         self.assertTrue(record["absence_blocks_pilot"])
         self.assertEqual(report["cursor"], 0)
         self.assertEqual(len(transport.calls), 2)
+
+    def test_eth_metrics_404_completes_with_absences_and_runs_4h_1d_validation(self):
+        start_ms = int(datetime(2021, 9, 27, tzinfo=timezone.utc).timestamp() * 1000)
+        base_plan = fetch.build_pilot_plan(
+            PILOT_ETH_MONTH, symbol="ETHUSDT", as_of=date(2021, 10, 1)
+        )
+        metrics_index = 0
+        adjusted_plan = []
+        for spec in base_plan:
+            if spec.dataset == "metrics":
+                adjusted_plan.append(fetch.ObjectSpec(
+                    spec.symbol, spec.dataset, spec.period,
+                    date(2021, 9, 27 + metrics_index), spec.interval, spec.role,
+                ))
+                metrics_index += 1
+            else:
+                adjusted_plan.append(spec)
+        plan = tuple(adjusted_plan)
+
+        routes = {}
+        for spec in plan:
+            if spec.dataset == "metrics":
+                routes[spec.checksum_url] = fetch.HTTPResponse(404, {}, b"")
+            else:
+                routes.update(routes_for(
+                    spec,
+                    csv_text=_csv_for_eth_pilot_object(spec, start_ms),
+                ))
+        transport = FakeTransport(routes)
+        with tempfile.TemporaryDirectory() as temp:
+            report = fetch.run_pilot(
+                temp, symbol="ETHUSDT", transport=transport, plan=plan,
+                limits=limits(max_requests=300),
+                wall_clock=lambda: datetime(2021, 10, 1, tzinfo=timezone.utc),
+            )
+
+        self.assertEqual(report["status"], "COMPLETE_WITH_ABSENCES")
+        self.assertEqual(report["cursor"], len(plan))
+        metric_objects = [
+            item for item in report["objects"] if item["dataset"] == "metrics"
+        ]
+        self.assertEqual(len(metric_objects), 3)
+        self.assertTrue(all(
+            item["status"] == "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE"
+            for item in metric_objects
+        ))
+        self.assertEqual(
+            report["absences_by_symbol_and_dataset"]["ETHUSDT"]["metrics"][0]["period_start"],
+            "2021-09-27",
+        )
+        validations = report["aggregation_validation"]
+        expected = {
+            (dataset, interval)
+            for dataset in fetch.PRICE_FAMILIES
+            for interval in ("4h", "1d")
+        }
+        observed = {(item["dataset"], item["interval"]) for item in validations}
+        self.assertEqual(observed, expected)
+        self.assertTrue(all(item["status"] == "PASS" for item in validations))
+        self.assertEqual(
+            len([call for call in transport.calls if call["url"].endswith(".CHECKSUM")]),
+            16,
+        )
 
     def test_bad_checksum_stops_with_checksum_mismatch_and_no_cursor_advance(self):
         spec = one_spec()
@@ -766,6 +911,50 @@ class AggregationArbitrationTests(unittest.TestCase):
             )
         return base, tuple(plan), parsed
 
+    def test_missing_primary_1h_sources_are_reported_as_missing_source_not_errors(self):
+        source_spec = fetch.ObjectSpec(
+            "ETHUSDT", "klines", "monthly", PILOT_ETH_MONTH, "1h", "primary_1h"
+        )
+        plan = (source_spec,)
+        report = fetch._build_aggregation_report(plan, {})
+        klines = [item for item in report if item["dataset"] == "klines"]
+        self.assertEqual(
+            {(item["interval"], item["status"]) for item in klines},
+            {("4h", "MISSING_SOURCE"), ("1d", "MISSING_SOURCE")},
+        )
+        self.assertTrue(all(
+            item["reason"] == "PRIMARY_1H_ARCHIVE_ABSENT_OR_UNAVAILABLE"
+            for item in klines
+        ))
+
+    def test_missing_direct_4h_or_1d_archive_is_reported_as_missing_direct_sample(self):
+        source_spec = fetch.ObjectSpec(
+            "ETHUSDT", "klines", "monthly", PILOT_ETH_MONTH, "1h", "primary_1h"
+        )
+        hourly = _price_hourly_records(
+            int(datetime(2021, 9, 27, tzinfo=timezone.utc).timestamp() * 1000)
+        )
+        source = fetch.ParsedCSV(
+            "klines", tuple(hourly[0].keys()), tuple(hourly), False, "ETHUSDT"
+        )
+        plan = (
+            source_spec,
+            fetch.ObjectSpec(
+                "ETHUSDT", "klines", "monthly", PILOT_ETH_MONTH, "4h",
+                "direct_validation_4h"
+            ),
+            fetch.ObjectSpec(
+                "ETHUSDT", "klines", "monthly", PILOT_ETH_MONTH, "1d",
+                "direct_validation_1d"
+            ),
+        )
+        reports = fetch._build_aggregation_report(plan, {source_spec.key: source})
+        klines = [item for item in reports if item["dataset"] == "klines"]
+        self.assertEqual(
+            {(item["interval"], item["status"]) for item in klines},
+            {("4h", "MISSING_DIRECT_SAMPLE"), ("1d", "MISSING_DIRECT_SAMPLE")},
+        )
+
     def test_mark_and_index_direct_anomalies_are_arbitrated_against_contract_klines(self):
         base, plan, parsed = self._fixture(mark_shift=5, index_shift=5, premium_shift=0.01)
         reports = fetch._build_aggregation_report(plan, parsed)
@@ -999,7 +1188,12 @@ class MetricsAvailabilityReportTests(unittest.TestCase):
             "EMPTY",
         )
         self.assertTrue(symbol_summary["families"]["metrics"]["exists"])
-        self.assertEqual(symbol_summary["availability_start_date"], "2019-09-09")
+        self.assertEqual(symbol_summary["contract_launch_date"], "2019-09-09")
+        self.assertTrue(symbol_summary["contract_launch_date_source_official"])
+        self.assertEqual(
+            report["contract_launch_dates"]["SOLUSDT"]["official"], False
+        )
+        self.assertIn("launch dates are informational only", report["absence_policy"]["rule"])
 
 
 class RequestBudgetTests(unittest.TestCase):
