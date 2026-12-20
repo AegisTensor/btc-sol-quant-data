@@ -1210,7 +1210,7 @@ class AggregationArbitrationTests(unittest.TestCase):
         self.assertLessEqual(float(bucket["direct_deviation_pct"]), 2.0)
         self.assertEqual(mark["status"], "PASS_WITH_FLAGS")
 
-    def test_derived_ohlc_outside_reference_tolerance_is_the_only_blocking_state(self):
+    def test_identical_derived_and_direct_reference_deviation_is_nonblocking(self):
         _, plan, parsed = self._fixture(
             mark_shift=0, index_shift=0, premium_shift=0,
             mark_scale=1.015, index_scale=1.0,
@@ -1229,9 +1229,12 @@ class AggregationArbitrationTests(unittest.TestCase):
         )
         reports = fetch._build_aggregation_report(plan, parsed)
         mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
-        self.assertEqual(mark["bucket_results"][0]["bucket_status"], "MISMATCH_UNRESOLVED")
-        self.assertGreater(float(mark["bucket_results"][0]["derived_deviation_pct"]), 1.0)
-        self.assertEqual(mark["status"], "MISMATCH_UNRESOLVED")
+        bucket = mark["bucket_results"][0]
+        self.assertEqual(bucket["different_fields"], [])
+        self.assertEqual(bucket["bucket_status"], "PASS")
+        self.assertGreater(float(bucket["reference_deviation_pct"]), 1.0)
+        self.assertIn("REFERENCE_DEVIATION_NOTED", bucket["reference_deviation_flags"])
+        self.assertEqual(mark["status"], "PASS")
 
     def test_premium_cross_flag_requires_same_bucket_mark_or_index_archive_anomaly(self):
         _, plan, parsed = self._fixture(
