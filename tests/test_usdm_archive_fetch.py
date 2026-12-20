@@ -1003,7 +1003,110 @@ class AggregationArbitrationTests(unittest.TestCase):
         self.assertEqual(premium["status"], "PASS_WITH_FLAGS")
         self.assertEqual(premium["bucket_results"][0]["bucket_status"], "ANOMALY_FLAGGED")
 
-    def test_derived_value_also_outside_klines_tolerance_remains_unresolved(self):
+    def test_identical_derived_and_direct_mark_index_buckets_note_reference_deviation(self):
+        scenarios = (
+            (
+                "XRP 2022-03-31 markPriceKlines",
+                datetime(2022, 3, 31, tzinfo=timezone.utc),
+                "markPriceKlines",
+                Decimal("1.0181"),
+                1.81,
+            ),
+            (
+                "XRP 2022-03-31 indexPriceKlines",
+                datetime(2022, 3, 31, tzinfo=timezone.utc),
+                "indexPriceKlines",
+                Decimal("1.0181"),
+                1.81,
+            ),
+            (
+                "ETH 2026-11-08 indexPriceKlines",
+                datetime(2026, 11, 8, tzinfo=timezone.utc),
+                "indexPriceKlines",
+                Decimal("1.0135"),
+                1.35,
+            ),
+        )
+        for scenario, start, dataset, multiplier, expected_deviation in scenarios:
+            base = int(start.timestamp() * 1000)
+            closes = [100 + (index % 7) for index in range(24)]
+            klines_rows = self._hourly_rows("klines", base, closes)
+            source_rows = self._hourly_rows(dataset, base, closes)
+            for row in source_rows:
+                for field in ("open", "high", "low", "close"):
+                    row[field] = str(Decimal(row[field]) * multiplier)
+
+            for interval_ms in (4 * 3_600_000, 24 * 3_600_000):
+                with self.subTest(scenario=scenario, interval_ms=interval_ms):
+                    direct_rows, _ = fetch.aggregate_ohlcv_1h(
+                        source_rows, interval_ms, dataset
+                    )
+                    comparison = fetch._compare_derived(
+                        source_rows,
+                        direct_rows,
+                        dataset,
+                        interval_ms,
+                        klines_rows=klines_rows,
+                    )
+                    self.assertEqual(comparison["status"], "PASS")
+                    self.assertTrue(comparison["bucket_results"])
+                    for bucket in comparison["bucket_results"]:
+                        self.assertEqual(bucket["bucket_status"], "PASS")
+                        self.assertEqual(bucket["different_fields"], [])
+                        self.assertAlmostEqual(
+                            float(bucket["reference_deviation_pct"]),
+                            expected_deviation,
+                            places=5,
+                        )
+                        self.assertIn(
+                            "REFERENCE_DEVIATION_NOTED",
+                            bucket["reference_deviation_flags"],
+                        )
+                        self.assertNotIn(
+                            "REFERENCE_DEVIATION_LARGE",
+                            bucket["reference_deviation_flags"],
+                        )
+
+    def test_large_identical_reference_deviation_is_listed_but_nonblocking(self):
+        base = int(datetime(2026, 11, 8, tzinfo=timezone.utc).timestamp() * 1000)
+        closes = [100, 101, 102, 100]
+        klines_rows = self._hourly_rows("klines", base, closes)
+        source_rows = self._hourly_rows("indexPriceKlines", base, closes)
+        for row in source_rows:
+            for field in ("open", "high", "low", "close"):
+                row[field] = str(Decimal(row[field]) * Decimal("1.11"))
+        direct_rows, _ = fetch.aggregate_ohlcv_1h(
+            source_rows, 4 * 3_600_000, "indexPriceKlines"
+        )
+
+        comparison = fetch._compare_derived(
+            source_rows,
+            direct_rows,
+            "indexPriceKlines",
+            4 * 3_600_000,
+            klines_rows=klines_rows,
+        )
+        self.assertEqual(comparison["reference_large_deviation_threshold_pct"], 10.0)
+        self.assertEqual(comparison["status"], "PASS")
+        self.assertEqual(len(comparison["reference_deviation_large_buckets"]), 1)
+        bucket = comparison["bucket_results"][0]
+        self.assertEqual(bucket["bucket_status"], "PASS")
+        self.assertIn("REFERENCE_DEVIATION_NOTED", bucket["reference_deviation_flags"])
+        self.assertIn("REFERENCE_DEVIATION_LARGE", bucket["reference_deviation_flags"])
+        self.assertAlmostEqual(float(bucket["reference_deviation_pct"]), 11.0, places=5)
+
+        custom_threshold = fetch._compare_derived(
+            source_rows,
+            direct_rows,
+            "indexPriceKlines",
+            4 * 3_600_000,
+            klines_rows=klines_rows,
+            reference_large_deviation_threshold_pct=12.0,
+        )
+        self.assertEqual(custom_threshold["reference_large_deviation_threshold_pct"], 12.0)
+        self.assertEqual(custom_threshold["reference_deviation_large_buckets"], [])
+
+    def test_differing_derived_and_direct_both_outside_reference_tolerance_remain_unresolved(self):
         base, plan, parsed = self._fixture(mark_shift=5, index_shift=5, premium_shift=0.01)
         mark_source = next(item for item in plan if item.dataset == "markPriceKlines" and item.interval == "1h")
         rows = list(parsed[mark_source.key].rows)
@@ -1016,11 +1119,25 @@ class AggregationArbitrationTests(unittest.TestCase):
             "markPriceKlines", parsed[mark_source.key].columns,
             tuple(rows), False, "BTCUSDT",
         )
+        direct_spec = next(
+            item for item in plan
+            if item.dataset == "markPriceKlines" and item.interval == "4h"
+        )
+        direct_rows = [dict(row) for row in parsed[direct_spec.key].rows]
+        for row in direct_rows:
+            for field in ("open", "high", "low", "close"):
+                row[field] = str(Decimal(row[field]) * Decimal("1.01"))
+        parsed[direct_spec.key] = fetch.ParsedCSV(
+            "markPriceKlines", parsed[direct_spec.key].columns,
+            tuple(direct_rows), False, "BTCUSDT",
+        )
         reports = fetch._build_aggregation_report(plan, parsed)
         mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        bucket = mark["bucket_results"][0]
         self.assertEqual(mark["status"], "MISMATCH_UNRESOLVED")
-        self.assertGreater(float(mark["bucket_results"][0]["derived_deviation_pct"]), 10.0)
-        self.assertAlmostEqual(float(mark["bucket_results"][0]["direct_deviation_pct"]), 5.0, places=6)
+        self.assertTrue(bucket["different_fields"])
+        self.assertGreater(float(bucket["derived_deviation_pct"]), 1.0)
+        self.assertGreater(float(bucket["direct_deviation_pct"]), 1.0)
 
     def test_premium_is_unresolved_without_same_bucket_mark_or_index_anomaly(self):
         base, plan, parsed = self._fixture(mark_shift=0, index_shift=0, premium_shift=0.01)
@@ -1093,7 +1210,7 @@ class AggregationArbitrationTests(unittest.TestCase):
         self.assertLessEqual(float(bucket["direct_deviation_pct"]), 2.0)
         self.assertEqual(mark["status"], "PASS_WITH_FLAGS")
 
-    def test_derived_ohlc_outside_reference_tolerance_is_the_only_blocking_state(self):
+    def test_identical_derived_and_direct_reference_deviation_is_nonblocking(self):
         _, plan, parsed = self._fixture(
             mark_shift=0, index_shift=0, premium_shift=0,
             mark_scale=1.015, index_scale=1.0,
@@ -1112,9 +1229,12 @@ class AggregationArbitrationTests(unittest.TestCase):
         )
         reports = fetch._build_aggregation_report(plan, parsed)
         mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
-        self.assertEqual(mark["bucket_results"][0]["bucket_status"], "MISMATCH_UNRESOLVED")
-        self.assertGreater(float(mark["bucket_results"][0]["derived_deviation_pct"]), 1.0)
-        self.assertEqual(mark["status"], "MISMATCH_UNRESOLVED")
+        bucket = mark["bucket_results"][0]
+        self.assertEqual(bucket["different_fields"], [])
+        self.assertEqual(bucket["bucket_status"], "PASS")
+        self.assertGreater(float(bucket["reference_deviation_pct"]), 1.0)
+        self.assertIn("REFERENCE_DEVIATION_NOTED", bucket["reference_deviation_flags"])
+        self.assertEqual(mark["status"], "PASS")
 
     def test_premium_cross_flag_requires_same_bucket_mark_or_index_archive_anomaly(self):
         _, plan, parsed = self._fixture(

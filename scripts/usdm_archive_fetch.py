@@ -173,6 +173,7 @@ class FetchLimits:
     backoff_max_seconds: float = 3_600.0
     reference_tolerance_pct: float = 1.0
     archive_anomaly_threshold_pct: float = 2.0
+    reference_large_deviation_threshold_pct: float = 10.0
 
     def __post_init__(self) -> None:
         if not 1 <= self.max_requests <= MAX_REQUESTS_HARD_CAP:
@@ -202,6 +203,15 @@ class FetchLimits:
         if self.archive_anomaly_threshold_pct <= self.reference_tolerance_pct:
             raise ValueError(
                 "archive_anomaly_threshold_pct must be greater than reference_tolerance_pct"
+            )
+        if (not math.isfinite(self.reference_large_deviation_threshold_pct)
+                or not 0 <= self.reference_large_deviation_threshold_pct <= 100):
+            raise ValueError(
+                "reference_large_deviation_threshold_pct must be finite and in 0..100"
+            )
+        if self.reference_large_deviation_threshold_pct <= self.reference_tolerance_pct:
+            raise ValueError(
+                "reference_large_deviation_threshold_pct must be greater than reference_tolerance_pct"
             )
 
 
@@ -1253,6 +1263,7 @@ def _compare_derived(
     klines_rows: Sequence[Mapping[str, Any]] | None = None,
     reference_tolerance_pct: float = 1.0,
     archive_anomaly_threshold_pct: float = 2.0,
+    reference_large_deviation_threshold_pct: float = 10.0,
     archive_anomaly_buckets: Sequence[int] | set[int] = (),
     tolerance_pct: float | None = None,
 ) -> dict[str, Any]:
@@ -1301,10 +1312,13 @@ def _compare_derived(
             "direct_deviation_pct": None,
             "derived_ohlc_deviation_pct": None,
             "direct_ohlc_deviation_pct": None,
-            "different_fields": [],
+            "reference_deviation_pct": None,
+            "reference_deviation_flags": [],
             "direct_ignored": False,
             "reference_tolerance_pct": reference_tolerance_pct,
             "archive_anomaly_threshold_pct": archive_anomaly_threshold_pct,
+            "reference_large_deviation_threshold_pct": reference_large_deviation_threshold_pct,
+            "different_fields": [],
         }
 
         if open_time in discarded_map:
@@ -1386,19 +1400,35 @@ def _compare_derived(
             result["direct_deviation_pct"] = _decimal_to_text(direct_deviation)
             result["derived_ohlc_deviation_pct"] = derived_field_deviations
             result["direct_ohlc_deviation_pct"] = direct_field_deviations
+            result["reference_deviation_pct"] = _decimal_to_text(derived_deviation)
 
-        if (
-            dataset in {"markPriceKlines", "indexPriceKlines"}
-            and reference is not None
-            and not _is_within(derived_deviation, reference_tolerance_pct)
-        ):
-            # The primary 1h-derived mark/index OHLC is suspect even when the
-            # direct sample happens to match it; arbitration is against klines.
-            bucket_status = "MISMATCH_UNRESOLVED"
-        elif not different_fields:
+        # Equal derived/direct OHLC is a validated PASS. For mark/index, the
+        # contract-kline comparison is diagnostic only: it must not turn an
+        # internally consistent mark/index series into an unresolved mismatch.
+        if not different_fields:
             bucket_status = "PASS"
+            if (
+                dataset in {"markPriceKlines", "indexPriceKlines"}
+                and reference is not None
+            ):
+                reference_flags: list[str] = []
+                if not _is_within(derived_deviation, reference_tolerance_pct):
+                    reference_flags.append("REFERENCE_DEVIATION_NOTED")
+                if not _is_within(
+                    derived_deviation, reference_large_deviation_threshold_pct
+                ):
+                    reference_flags.append("REFERENCE_DEVIATION_LARGE")
+                result["reference_deviation_flags"] = reference_flags
         elif dataset in {"klines", "markPriceKlines", "indexPriceKlines"}:
-            if dataset in {"markPriceKlines", "indexPriceKlines"} and reference is None:
+            # Arbitration is meaningful only when direct and derived samples
+            # disagree. An unresolved mismatch remains blocking only in this branch.
+            if (
+                dataset in {"markPriceKlines", "indexPriceKlines"}
+                and (
+                    reference is None
+                    or not _is_within(derived_deviation, reference_tolerance_pct)
+                )
+            ):
                 bucket_status = "MISMATCH_UNRESOLVED"
             elif _is_within(direct_deviation, reference_tolerance_pct):
                 bucket_status = "DIFFERENCE_WITHIN_REFERENCE_NOISE"
@@ -1442,6 +1472,16 @@ def _compare_derived(
         "status": overall_status,
         "reference_tolerance_pct": reference_tolerance_pct,
         "archive_anomaly_threshold_pct": archive_anomaly_threshold_pct,
+        "reference_large_deviation_threshold_pct": reference_large_deviation_threshold_pct,
+        "reference_deviation_large_buckets": [
+            {
+                "open_time_ms": item["open_time_ms"],
+                "open_time_utc": item["open_time_utc"],
+                "reference_deviation_pct": item["reference_deviation_pct"],
+            }
+            for item in bucket_results
+            if "REFERENCE_DEVIATION_LARGE" in item.get("reference_deviation_flags", [])
+        ],
         "matched_buckets": matched_buckets,
         "derived_bucket_count": len(derived),
         "direct_bucket_count": len(direct_map),
@@ -1480,6 +1520,7 @@ def _build_aggregation_report(
     *,
     reference_tolerance_pct: float = 1.0,
     archive_anomaly_threshold_pct: float = 2.0,
+    reference_large_deviation_threshold_pct: float = 10.0,
     tolerance_pct: float | None = None,
 ) -> list[dict[str, Any]]:
     if tolerance_pct is not None:
@@ -1558,6 +1599,7 @@ def _build_aggregation_report(
                 klines_rows=reference_rows,
                 reference_tolerance_pct=reference_tolerance_pct,
                 archive_anomaly_threshold_pct=archive_anomaly_threshold_pct,
+                reference_large_deviation_threshold_pct=reference_large_deviation_threshold_pct,
             )
             reports.append(comparison)
             if dataset in {"markPriceKlines", "indexPriceKlines"}:
@@ -1599,6 +1641,7 @@ def _build_aggregation_report(
                     milliseconds,
                     reference_tolerance_pct=reference_tolerance_pct,
                     archive_anomaly_threshold_pct=archive_anomaly_threshold_pct,
+                    reference_large_deviation_threshold_pct=reference_large_deviation_threshold_pct,
                     archive_anomaly_buckets=anomalies_by_interval[interval],
                 ))
     return reports
@@ -1955,6 +1998,7 @@ def run_pilot(
         parsed_by_key,
         reference_tolerance_pct=effective_limits.reference_tolerance_pct,
         archive_anomaly_threshold_pct=effective_limits.archive_anomaly_threshold_pct,
+        reference_large_deviation_threshold_pct=effective_limits.reference_large_deviation_threshold_pct,
     )
     known_gaps = [
         gap for item in aggregation for gap in item.get("known_gaps", [])
@@ -2006,6 +2050,16 @@ def run_pilot(
         "known_gaps": known_gaps,
         "reference_tolerance_pct": effective_limits.reference_tolerance_pct,
         "archive_anomaly_threshold_pct": effective_limits.archive_anomaly_threshold_pct,
+        "reference_large_deviation_threshold_pct": effective_limits.reference_large_deviation_threshold_pct,
+        "reference_deviation_large_buckets": [
+            {
+                "dataset": item["dataset"],
+                "interval": item["interval"],
+                **bucket,
+            }
+            for item in aggregation
+            for bucket in item.get("reference_deviation_large_buckets", [])
+        ],
         "manifest": metrics_manifest,
         "output_manifest": MANIFEST_FILENAME,
         "output_checkpoint": CHECKPOINT_FILENAME,
@@ -2051,6 +2105,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--archive-anomaly-threshold-pct", type=float, default=2.0,
         help="minimum relative OHLC deviation for a clearly anomalous direct archive bar",
     )
+    parser.add_argument(
+        "--reference-large-deviation-threshold-pct", type=float, default=10.0,
+        help="high, non-blocking mark/index deviation from contract klines to list in the report",
+    )
     args = parser.parse_args(argv)
     if not args.pilot:
         parser.error("only --pilot is implemented in this implementation step")
@@ -2062,6 +2120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_zip_bytes=args.max_zip_bytes,
             reference_tolerance_pct=args.reference_tolerance_pct,
             archive_anomaly_threshold_pct=args.archive_anomaly_threshold_pct,
+            reference_large_deviation_threshold_pct=args.reference_large_deviation_threshold_pct,
         )
         report = run_pilot(
             args.output_dir,
@@ -2079,6 +2138,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "requests_used": report["requests_used"],
         "stop_reason": report["stop_reason"],
         "checkpoint": report["output_checkpoint"],
+        "reference_large_deviation_threshold_pct": report["reference_large_deviation_threshold_pct"],
+        "reference_deviation_large_buckets": report["reference_deviation_large_buckets"],
         "aggregation_validation": report["aggregation_validation"],
     }, indent=2))
     return 0 if report["status"] in {"COMPLETE", "COMPLETE_WITH_ABSENCES"} else 2
