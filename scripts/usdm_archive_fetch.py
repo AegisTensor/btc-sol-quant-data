@@ -1201,10 +1201,18 @@ def _compare_derived(
             result["derived_ohlc_deviation_pct"] = derived_field_deviations
             result["direct_ohlc_deviation_pct"] = direct_field_deviations
 
-        if not different_fields:
+        if (
+            dataset in {"markPriceKlines", "indexPriceKlines"}
+            and reference is not None
+            and not _is_within(derived_deviation, reference_tolerance_pct)
+        ):
+            # The primary 1h-derived mark/index OHLC is suspect even when the
+            # direct sample happens to match it; arbitration is against klines.
+            bucket_status = "MISMATCH_UNRESOLVED"
+        elif not different_fields:
             bucket_status = "PASS"
         elif dataset in {"klines", "markPriceKlines", "indexPriceKlines"}:
-            if not _is_within(derived_deviation, reference_tolerance_pct):
+            if dataset in {"markPriceKlines", "indexPriceKlines"} and reference is None:
                 bucket_status = "MISMATCH_UNRESOLVED"
             elif _is_within(direct_deviation, reference_tolerance_pct):
                 bucket_status = "DIFFERENCE_WITHIN_REFERENCE_NOISE"

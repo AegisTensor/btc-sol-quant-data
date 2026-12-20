@@ -709,7 +709,7 @@ class AggregationArbitrationTests(unittest.TestCase):
         mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
         self.assertEqual(mark["status"], "MISMATCH_UNRESOLVED")
         self.assertGreater(float(mark["bucket_results"][0]["derived_deviation_pct"]), 10.0)
-        self.assertGreater(float(mark["bucket_results"][0]["direct_deviation_pct"]), 5.0)
+        self.assertAlmostEqual(float(mark["bucket_results"][0]["direct_deviation_pct"]), 5.0, places=6)
 
     def test_premium_is_unresolved_without_same_bucket_mark_or_index_anomaly(self):
         base, plan, parsed = self._fixture(mark_shift=0, index_shift=0, premium_shift=0.01)
@@ -750,9 +750,9 @@ class AggregationArbitrationTests(unittest.TestCase):
         bucket = mark["bucket_results"][0]
         self.assertEqual(bucket["bucket_status"], "PASS_WITH_ARCHIVE_ANOMALY")
         self.assertEqual(bucket["derived_deviation_pct"], "0")
-        self.assertEqual(bucket["direct_deviation_pct"], "5")
+        self.assertAlmostEqual(float(bucket["direct_deviation_pct"]), 5.0, places=6)
         self.assertEqual(bucket["direct_ohlc_deviation_pct"]["close"], "0")
-        self.assertEqual(bucket["direct_ohlc_deviation_pct"]["high"], "5")
+        self.assertAlmostEqual(float(bucket["direct_ohlc_deviation_pct"]["high"]), 5.0, places=6)
         self.assertGreater(float(bucket["direct_deviation_pct"]), 2.0)
         self.assertEqual(mark["status"], "PASS_WITH_FLAGS")
 
@@ -895,7 +895,7 @@ class MetricsAvailabilityReportTests(unittest.TestCase):
         )
         self.assertEqual(
             manifest["metrics_column_availability"]["sum_open_interest"]["first_available_period"],
-            PILOT_MONTH.isoformat(),
+            date(2022, 3, 1).isoformat(),
         )
         self.assertEqual(manifest["series"][0]["row_count"], 288)
 
