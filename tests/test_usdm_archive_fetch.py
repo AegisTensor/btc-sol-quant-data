@@ -453,7 +453,7 @@ class ArchiveObjectTests(unittest.TestCase):
                 (Path(temp) / "SOLUSDT" / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
             )
         record = report["objects"][0]
-        self.assertEqual(report["status"], "COMPLETE")
+        self.assertEqual(report["status"], "COMPLETE_WITH_ABSENCES")
         self.assertEqual(record["status"], "ABSENT_CONFIRMED")
         self.assertTrue(record["absence_expected_by_launch_date"])
         self.assertFalse(record["absence_blocks_pilot"])
@@ -562,10 +562,13 @@ class ArchiveObjectTests(unittest.TestCase):
                     csv_text=_csv_for_eth_pilot_object(spec, start_ms),
                 ))
         transport = FakeTransport(routes)
+        fake_clock = FakeClock()
         with tempfile.TemporaryDirectory() as temp:
             report = fetch.run_pilot(
                 temp, symbol="ETHUSDT", transport=transport, plan=plan,
                 limits=limits(max_requests=300),
+                monotonic_clock=fake_clock,
+                sleeper=fake_clock.sleep,
                 wall_clock=lambda: datetime(2021, 10, 1, tzinfo=timezone.utc),
             )
 
