@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import sys
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -258,6 +258,58 @@ class CSVParserTests(unittest.TestCase):
             core.parse_csv("a,b", "other")
 
 
+def metrics_2022_03_01_fixture():
+    header = ",".join(core.METRICS_COLUMNS)
+    rows = []
+    start = datetime(2022, 3, 1, tzinfo=timezone.utc)
+    for index in range(288):
+        timestamp = start + timedelta(minutes=5 * index)
+        rows.append(",".join([
+            timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+            "BTCUSDT",
+            "123.4500",
+            "456789.1200",
+            '""',
+            '""',
+            "1.2500",
+            '""',
+        ]))
+    return header + "\n" + "\n".join(rows) + "\n"
+
+
+class MetricsNullabilityTests(unittest.TestCase):
+    def test_2022_03_exact_288_row_fixture_parses_optional_empty_cells_as_null(self):
+        parsed = core.parse_csv(metrics_2022_03_01_fixture(), "metrics")
+        self.assertEqual(len(parsed.rows), 288)
+        for field in (
+            "count_toptrader_long_short_ratio",
+            "sum_toptrader_long_short_ratio",
+            "sum_taker_long_short_vol_ratio",
+        ):
+            self.assertTrue(all(row[field] is None for row in parsed.rows))
+        self.assertEqual(parsed.rows[0]["sum_open_interest"], "123.4500")
+        self.assertEqual(parsed.rows[0]["sum_open_interest_value"], "456789.1200")
+        self.assertEqual(parsed.rows[0]["count_long_short_ratio"], "1.2500")
+
+        profile = core.metrics_column_profile(parsed.rows)
+        self.assertEqual(profile["column_profile_row_count"], 288)
+        self.assertEqual(profile["column_fill_counts"]["count_toptrader_long_short_ratio"], 0)
+        self.assertEqual(profile["column_fill_counts"]["sum_toptrader_long_short_ratio"], 0)
+        self.assertEqual(profile["column_fill_counts"]["sum_taker_long_short_vol_ratio"], 0)
+        self.assertEqual(profile["column_status"]["count_toptrader_long_short_ratio"], "EMPTY")
+        self.assertEqual(profile["column_status"]["count_long_short_ratio"], "FULL")
+        self.assertEqual(profile["column_availability"]["sum_taker_long_short_vol_ratio"], "UNAVAILABLE")
+
+    def test_required_metrics_values_cannot_be_empty(self):
+        header = ",".join(core.METRICS_COLUMNS)
+        row = "2022-03-01 00:00:00,BTCUSDT,,456,1,1,1,1"
+        with self.assertRaisesRegex(core.SchemaMismatch, "required metrics field sum_open_interest is empty"):
+            core.parse_csv(header + "\n" + row + "\n", "metrics")
+        row = "2022-03-01 00:00:00,BTCUSDT,123,,1,1,1,1"
+        with self.assertRaisesRegex(core.SchemaMismatch, "required metrics field sum_open_interest_value is empty"):
+            core.parse_csv(header + "\n" + row + "\n", "metrics")
+
+
 class MetricsDedupTests(unittest.TestCase):
     def row(self, index, value="10"):
         return {
@@ -292,6 +344,20 @@ class MetricsDedupTests(unittest.TestCase):
     def test_missing_key_blocks_with_schema_error(self):
         with self.assertRaises(core.SchemaMismatch):
             core.deduplicate_metrics([{"symbol": "BTCUSDT"}])
+
+    def test_null_values_compare_equal_for_exact_duplicate_detection(self):
+        first = {
+            "create_time": "2022-03-01 00:00:00", "symbol": "BTCUSDT",
+            "sum_open_interest": "1", "sum_open_interest_value": "2",
+            "count_toptrader_long_short_ratio": None,
+        }
+        result = core.deduplicate_metrics([first, dict(first)])
+        self.assertEqual(result["status"], "OK")
+        self.assertEqual(result["exact_duplicates_collapsed"], 1)
+        conflict = {**first, "count_toptrader_long_short_ratio": "0.5"}
+        blocked = core.deduplicate_metrics([first, conflict])
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertEqual(len(blocked["quarantine"]), 2)
 
 
 class PriceAggregationTests(unittest.TestCase):
@@ -405,6 +471,30 @@ class MetricsAggregationTests(unittest.TestCase):
         with self.assertRaises(core.ArchiveError):
             core.aggregate_metrics_5m([self.row(0), self.row(0)], 3_600_000)
 
+    def test_nulls_are_skipped_and_each_column_gets_its_own_coverage(self):
+        rows = []
+        for index in range(12):
+            row = self.row(index)
+            row["count_toptrader_long_short_ratio"] = None
+            row["sum_toptrader_long_short_ratio"] = str(index / 10) if index in (1, 5) else None
+            row["sum_taker_long_short_vol_ratio"] = None
+            rows.append(row)
+        result, discarded = core.aggregate_metrics_5m(rows, 3_600_000)
+        self.assertEqual(discarded, ())
+        record = result[0]
+        self.assertEqual(record["sample_count"], 12)
+        self.assertEqual(record["coverage_fraction"], Decimal(1))
+        self.assertIsNone(record["count_toptrader_long_short_ratio_last"])
+        self.assertIsNone(record["count_toptrader_long_short_ratio_mean"])
+        self.assertEqual(record["count_toptrader_long_short_ratio_sample_count"], 0)
+        self.assertEqual(record["count_toptrader_long_short_ratio_coverage_fraction"], Decimal(0))
+        self.assertEqual(record["sum_toptrader_long_short_ratio_last"], Decimal("0.5"))
+        self.assertEqual(record["sum_toptrader_long_short_ratio_mean"], Decimal("0.3"))
+        self.assertEqual(record["sum_toptrader_long_short_ratio_sample_count"], 2)
+        self.assertEqual(record["sum_toptrader_long_short_ratio_coverage_fraction"], Decimal(2) / Decimal(12))
+        self.assertIsNone(record["sum_taker_long_short_vol_ratio_mean"])
+        self.assertEqual(record["sum_taker_long_short_vol_ratio_coverage_fraction"], Decimal(0))
+
 
 class FundingTests(unittest.TestCase):
     def test_funding_events_align_using_real_field_names_and_keep_interval_hours(self):
@@ -501,6 +591,26 @@ class ManifestGateTests(unittest.TestCase):
     def test_naive_evaluation_clock_rejected(self):
         with self.assertRaises(ValueError):
             core.validate_manifest(self.base(), datetime(2026, 12, 18))
+
+    def test_empty_metrics_columns_are_unavailable_warnings_not_ingestion_blockers(self):
+        manifest = self.base()
+        manifest["series"][0]["column_status"] = {
+            "sum_open_interest": "FULL",
+            "count_toptrader_long_short_ratio": "EMPTY",
+        }
+        manifest["series"][0]["column_availability"] = {
+            "sum_open_interest": "FULL",
+            "count_toptrader_long_short_ratio": "UNAVAILABLE",
+        }
+        result = core.validate_manifest(
+            manifest, datetime(2026, 12, 18, 1, tzinfo=timezone.utc)
+        )
+        self.assertEqual(result["status"], "CURRENT")
+        self.assertEqual(result["errors"], [])
+        self.assertIn(
+            "series_0_column_count_toptrader_long_short_ratio_unavailable",
+            result["warnings"],
+        )
 
 
 if __name__ == "__main__":

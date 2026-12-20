@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shutil
 import sys
 import tempfile
 import threading
@@ -15,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import usdm_archive_fetch as fetch
+import usdm_archive_core as core
 
 
 BASE_MS = 1793491200000
@@ -147,6 +149,10 @@ class PilotPlanningTests(unittest.TestCase):
         self.assertEqual(estimate["object_count"], 16)
         self.assertEqual(estimate["checksum_and_zip_requests_without_redirects"], 32)
         self.assertEqual(estimate["worst_case_requests_including_redirects"], 192)
+        self.assertEqual(limits().reference_tolerance_pct, 1.0)
+        self.assertEqual(limits().archive_anomaly_threshold_pct, 2.0)
+        with self.assertRaises(ValueError):
+            fetch.FetchLimits(reference_tolerance_pct=2.0, archive_anomaly_threshold_pct=2.0)
 
     def test_pilot_aborts_before_io_if_worst_case_request_budget_is_too_small(self):
         plan = fetch.build_pilot_plan(PILOT_MONTH, as_of=date(2026, 12, 18))
@@ -369,7 +375,7 @@ class ArchiveObjectTests(unittest.TestCase):
         report, checkpoint, _, _ = self.run_one(
             spec, routes_for(spec, zip_payload=payload), configured=configured
         )
-        self.assertEqual(report["objects"][0]["status"], "SCHEMA_MISMATCH")
+        self.assertEqual(report["objects"][0]["status"], "OVERSIZE_BLOCKED")
         self.assertEqual(checkpoint["cursor"], 0)
         self.assertIn("exceeds", report["objects"][0]["reason"])
 
@@ -381,7 +387,7 @@ class ArchiveObjectTests(unittest.TestCase):
         report, _, _, _ = self.run_one(
             spec, routes_for(spec, zip_payload=payload), configured=configured
         )
-        self.assertEqual(report["objects"][0]["status"], "SCHEMA_MISMATCH")
+        self.assertEqual(report["objects"][0]["status"], "OVERSIZE_BLOCKED")
         self.assertIn("uncompressed CSV exceeds", report["objects"][0]["reason"])
 
     def test_metrics_conflict_is_quarantined_and_cursor_does_not_advance(self):
@@ -488,6 +494,410 @@ class ArchiveObjectTests(unittest.TestCase):
             store = fetch.OutputStore(temp)
             with self.assertRaises(fetch.SecurityError):
                 store.safe_path("../outside.json")
+
+
+class ForensicFailureTests(unittest.TestCase):
+    def _run_failure(self, spec, routes, *, configured=None):
+        transport = FakeTransport(routes)
+        temp = tempfile.mkdtemp(prefix="usdm-forensic-test-")
+        self.addCleanup(shutil.rmtree, temp, ignore_errors=True)
+        report = fetch.run_pilot(
+            temp, transport=transport, plan=(spec,),
+            limits=configured or limits(max_requests=12),
+            wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
+        )
+        checkpoint = json.loads(
+            (Path(temp) / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+        )
+        return temp, report, checkpoint
+
+    def test_schema_mismatch_keeps_zip_and_records_header_columns_rows_and_exact_cause(self):
+        spec = one_spec("klines")
+        payload = make_zip("bad,header,with,four\n1,2,3,4\n")
+        temp, report, checkpoint = self._run_failure(spec, routes_for(spec, zip_payload=payload))
+        record = report["objects"][0]
+        self.assertEqual(record["status"], "SCHEMA_MISMATCH")
+        self.assertEqual(record["failure_class"], "SchemaMismatch")
+        self.assertEqual(record["failure_message"], "kline header requires 12 columns, got 4")
+        self.assertEqual(record["columns_detected"], 4)
+        self.assertTrue(record["header_detected"])
+        self.assertEqual(record["row_count_detected"], 1)
+        self.assertEqual(record["first_rows_preview"], [["1", "2", "3", "4"]])
+        self.assertTrue(record["failed_archive_path"].startswith("failed/"))
+        failed_zip = Path(temp) / record["failed_archive_path"]
+        self.assertTrue(failed_zip.is_file())
+        self.assertEqual(failed_zip.read_bytes(), payload)
+        checkpoint_record = checkpoint["objects"][0]
+        self.assertEqual(checkpoint_record["failure_class"], record["failure_class"])
+        self.assertEqual(checkpoint_record["failure_message"], record["failure_message"])
+        self.assertEqual(checkpoint_record["forensics"], record["forensics"])
+        self.assertIn("SchemaMismatch", report["stop_reason"])
+        self.assertIn(record["failure_message"], report["stop_reason"])
+
+    def test_checksum_mismatch_is_retained_with_forensic_preview(self):
+        spec = one_spec("klines")
+        payload = make_zip(csv_for(spec))
+        routes = {
+            spec.checksum_url: fetch.HTTPResponse(
+                200, {}, f"{'0' * 64}  {spec.filename}\n".encode("ascii")
+            ),
+            spec.url: fetch.HTTPResponse(200, {}, payload),
+        }
+        temp, report, checkpoint = self._run_failure(spec, routes)
+        record = report["objects"][0]
+        self.assertEqual(record["status"], "CHECKSUM_MISMATCH")
+        self.assertEqual(record["failure_class"], "_ChecksumMismatch")
+        self.assertTrue((Path(temp) / record["failed_archive_path"]).is_file())
+        self.assertEqual(record["row_count_detected"], 1)
+        self.assertEqual(checkpoint["objects"][0]["failure_message"], record["failure_message"])
+
+    def test_duplicate_conflict_is_retained_and_reports_both_rows(self):
+        spec = one_spec("metrics", interval=None)
+        csv_text = (
+            "create_time,symbol,sum_open_interest,sum_open_interest_value,"
+            "count_toptrader_long_short_ratio,sum_toptrader_long_short_ratio,"
+            "count_long_short_ratio,sum_taker_long_short_vol_ratio\n"
+            "2026-11-01 00:00:00,BTCUSDT,1,2,3,4,5,6\n"
+            "2026-11-01 00:00:00,BTCUSDT,99,2,3,4,5,6\n"
+        )
+        payload = make_zip(csv_text)
+        temp, report, checkpoint = self._run_failure(spec, routes_for(spec, zip_payload=payload))
+        record = report["objects"][0]
+        self.assertEqual(record["status"], "DUPLICATE_CONFLICT")
+        self.assertEqual(record["columns_detected"], 8)
+        self.assertTrue(record["header_detected"])
+        self.assertEqual(record["row_count_detected"], 2)
+        self.assertEqual(len(record["first_rows_preview"]), 2)
+        self.assertTrue((Path(temp) / record["failed_archive_path"]).is_file())
+        self.assertEqual(checkpoint["objects"][0]["failure_class"], record["failure_class"])
+
+    def test_corrupt_zip_and_size_failure_are_preserved_under_failed(self):
+        spec = one_spec("klines")
+        corrupt = b"not a zip"
+        temp, report, _ = self._run_failure(spec, routes_for(spec, zip_payload=corrupt))
+        record = report["objects"][0]
+        self.assertEqual(record["status"], "SCHEMA_MISMATCH")
+        self.assertTrue((Path(temp) / record["failed_archive_path"]).is_file())
+        self.assertIsNone(record["columns_detected"])
+        self.assertIn("BadZipFile", record["forensics"]["diagnostic_note"])
+
+        oversized = make_zip(csv_for(spec))
+        temp, report, _ = self._run_failure(
+            spec,
+            routes_for(spec, zip_payload=oversized),
+            configured=limits(max_requests=12, max_zip_bytes=len(oversized) - 1),
+        )
+        record = report["objects"][0]
+        self.assertEqual(record["status"], "OVERSIZE_BLOCKED")
+        self.assertEqual(record["failure_class"], "PayloadTooLarge")
+        self.assertTrue((Path(temp) / record["failed_archive_path"]).is_file())
+
+
+class AggregationArbitrationTests(unittest.TestCase):
+    def _hourly_rows(self, dataset, base, closes):
+        rows = []
+        for index, close in enumerate(closes):
+            value = float(close)
+            row = {
+                "open_time": base + index * 3_600_000,
+                "open": str(value),
+                "high": str(value + 1),
+                "low": str(value - 1),
+                "close": str(value),
+            }
+            if dataset == "klines":
+                row.update({
+                    "volume": "1",
+                    "quote_asset_volume": "10",
+                    "number_of_trades": "2",
+                    "taker_buy_base_asset_volume": "0.5",
+                    "taker_buy_quote_asset_volume": "5",
+                })
+            rows.append(row)
+        return rows
+
+    def _direct_row(self, dataset, source_rows, *, close_shift=0, ohlc_scale=1.0):
+        row = {
+            "open_time": str(source_rows[0]["open_time"]),
+            "open": str(float(source_rows[0]["open"]) * ohlc_scale),
+            "high": str(max(float(item["high"]) for item in source_rows) * ohlc_scale),
+            "low": str(min(float(item["low"]) for item in source_rows) * ohlc_scale),
+            "close": str((float(source_rows[-1]["close"]) + close_shift) * ohlc_scale),
+        }
+        if dataset == "klines":
+            row.update({
+                "volume": str(sum(float(item["volume"]) for item in source_rows)),
+                "quote_asset_volume": str(sum(float(item["quote_asset_volume"]) for item in source_rows)),
+                "number_of_trades": str(sum(int(item["number_of_trades"]) for item in source_rows)),
+                "taker_buy_base_asset_volume": str(sum(float(item["taker_buy_base_asset_volume"]) for item in source_rows)),
+                "taker_buy_quote_asset_volume": str(sum(float(item["taker_buy_quote_asset_volume"]) for item in source_rows)),
+            })
+        return row
+
+    def _fixture(
+        self, *, mark_shift=5, index_shift=5, premium_shift=0.01,
+        mark_scale=1.0, index_scale=1.0,
+    ):
+        base = int(datetime(2024, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        plan = []
+        parsed = {}
+        for dataset, closes, shift in (
+            ("klines", [99, 100, 101, 100], 0),
+            ("markPriceKlines", [99, 100, 101, 100], mark_shift),
+            ("indexPriceKlines", [99, 100, 101, 100], index_shift),
+            ("premiumIndexKlines", [0.01, 0.011, 0.012, 0.013], premium_shift),
+        ):
+            source_spec = one_spec(dataset, interval="1h", role="primary_1h")
+            direct_spec = one_spec(dataset, interval="4h", role="direct_validation_4h")
+            source_spec = fetch.ObjectSpec(
+                source_spec.symbol, source_spec.dataset, source_spec.period,
+                date(2024, 6, 1), source_spec.interval, source_spec.role,
+            )
+            direct_spec = fetch.ObjectSpec(
+                direct_spec.symbol, direct_spec.dataset, direct_spec.period,
+                date(2024, 6, 1), direct_spec.interval, direct_spec.role,
+            )
+            source_rows = self._hourly_rows(dataset, base, closes)
+            scale = mark_scale if dataset == "markPriceKlines" else (
+                index_scale if dataset == "indexPriceKlines" else 1.0
+            )
+            direct_row = self._direct_row(
+                dataset, source_rows, close_shift=shift, ohlc_scale=scale
+            )
+            plan.extend((source_spec, direct_spec))
+            parsed[source_spec.key] = fetch.ParsedCSV(
+                dataset, tuple(source_rows[0].keys()),
+                tuple(source_rows), False, "BTCUSDT",
+            )
+            parsed[direct_spec.key] = fetch.ParsedCSV(
+                dataset, tuple(direct_row.keys()), (direct_row,), False, "BTCUSDT",
+            )
+        return base, tuple(plan), parsed
+
+    def test_mark_and_index_direct_anomalies_are_arbitrated_against_contract_klines(self):
+        base, plan, parsed = self._fixture(mark_shift=5, index_shift=5, premium_shift=0.01)
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        index = next(item for item in reports if item["dataset"] == "indexPriceKlines" and item["interval"] == "4h")
+        premium = next(item for item in reports if item["dataset"] == "premiumIndexKlines" and item["interval"] == "4h")
+        self.assertEqual(mark["status"], "PASS_WITH_FLAGS")
+        self.assertEqual(index["status"], "PASS_WITH_FLAGS")
+        self.assertEqual(mark["bucket_results"][0]["bucket_status"], "PASS_WITH_ARCHIVE_ANOMALY")
+        self.assertEqual(mark["bucket_results"][0]["klines_ohlc"]["close"], "100.0")
+        self.assertEqual(mark["bucket_results"][0]["derived_deviation_pct"], "0")
+        self.assertEqual(mark["bucket_results"][0]["direct_deviation_pct"], "5")
+        self.assertEqual(mark["bucket_results"][0]["open_time_ms"], base)
+        self.assertEqual(mark["reference_tolerance_pct"], 1.0)
+        self.assertEqual(mark["archive_anomaly_threshold_pct"], 2.0)
+        self.assertEqual(premium["status"], "PASS_WITH_FLAGS")
+        self.assertEqual(premium["bucket_results"][0]["bucket_status"], "ANOMALY_FLAGGED")
+
+    def test_derived_value_also_outside_klines_tolerance_remains_unresolved(self):
+        base, plan, parsed = self._fixture(mark_shift=5, index_shift=5, premium_shift=0.01)
+        mark_source = next(item for item in plan if item.dataset == "markPriceKlines" and item.interval == "1h")
+        rows = list(parsed[mark_source.key].rows)
+        for row in rows:
+            row["close"] = "110"
+            row["open"] = "110"
+            row["high"] = "111"
+            row["low"] = "109"
+        parsed[mark_source.key] = fetch.ParsedCSV(
+            "markPriceKlines", parsed[mark_source.key].columns,
+            tuple(rows), False, "BTCUSDT",
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        self.assertEqual(mark["status"], "MISMATCH_UNRESOLVED")
+        self.assertGreater(float(mark["bucket_results"][0]["derived_deviation_pct"]), 10.0)
+        self.assertAlmostEqual(float(mark["bucket_results"][0]["direct_deviation_pct"]), 5.0, places=6)
+
+    def test_premium_is_unresolved_without_same_bucket_mark_or_index_anomaly(self):
+        base, plan, parsed = self._fixture(mark_shift=0, index_shift=0, premium_shift=0.01)
+        reports = fetch._build_aggregation_report(plan, parsed)
+        premium = next(item for item in reports if item["dataset"] == "premiumIndexKlines" and item["interval"] == "4h")
+        self.assertEqual(premium["status"], "PASS_WITH_FLAGS")
+        self.assertEqual(premium["bucket_results"][0]["bucket_status"], "DIFFERENCE_UNARBITRATED")
+
+
+    def test_identical_ohlc_values_are_pass(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0,
+            mark_scale=1.0, index_scale=1.0,
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        self.assertEqual(mark["bucket_results"][0]["bucket_status"], "PASS")
+        self.assertEqual(mark["status"], "PASS")
+
+    def test_direct_five_percent_outlier_is_flagged_without_blocking(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0,
+            mark_scale=1.0, index_scale=1.0,
+        )
+        direct_spec = next(
+            item for item in plan
+            if item.dataset == "markPriceKlines" and item.interval == "4h"
+        )
+        direct_row = dict(parsed[direct_spec.key].rows[0])
+        # The close stays identical; only HIGH carries the archive's 5% deviation.
+        direct_row["high"] = str(float(direct_row["high"]) * 1.05)
+        parsed[direct_spec.key] = fetch.ParsedCSV(
+            "markPriceKlines", parsed[direct_spec.key].columns,
+            (direct_row,), False, "BTCUSDT",
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        bucket = mark["bucket_results"][0]
+        self.assertEqual(bucket["bucket_status"], "PASS_WITH_ARCHIVE_ANOMALY")
+        self.assertEqual(bucket["derived_deviation_pct"], "0")
+        self.assertAlmostEqual(float(bucket["direct_deviation_pct"]), 5.0, places=6)
+        self.assertEqual(bucket["direct_ohlc_deviation_pct"]["close"], "0")
+        self.assertAlmostEqual(float(bucket["direct_ohlc_deviation_pct"]["high"]), 5.0, places=6)
+        self.assertGreater(float(bucket["direct_deviation_pct"]), 2.0)
+        self.assertEqual(mark["status"], "PASS_WITH_FLAGS")
+
+    def test_direct_difference_within_reference_noise_is_nonblocking(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0,
+            mark_scale=1.0075, index_scale=1.0075,
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        bucket = mark["bucket_results"][0]
+        self.assertEqual(bucket["bucket_status"], "DIFFERENCE_WITHIN_REFERENCE_NOISE")
+        self.assertLessEqual(float(bucket["derived_deviation_pct"]), 1.0)
+        self.assertLessEqual(float(bucket["direct_deviation_pct"]), 1.0)
+        self.assertEqual(mark["status"], "PASS_WITH_FLAGS")
+
+    def test_direct_between_tolerance_and_archive_threshold_is_ambiguous_nonblocking(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0,
+            mark_scale=1.015, index_scale=1.015,
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        bucket = mark["bucket_results"][0]
+        self.assertEqual(bucket["bucket_status"], "AMBIGUOUS_DIRECT_DEVIATION")
+        self.assertGreater(float(bucket["direct_deviation_pct"]), 1.0)
+        self.assertLessEqual(float(bucket["direct_deviation_pct"]), 2.0)
+        self.assertEqual(mark["status"], "PASS_WITH_FLAGS")
+
+    def test_derived_ohlc_outside_reference_tolerance_is_the_only_blocking_state(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0,
+            mark_scale=1.015, index_scale=1.0,
+        )
+        mark_source = next(
+            item for item in plan
+            if item.dataset == "markPriceKlines" and item.interval == "1h"
+        )
+        rows = list(parsed[mark_source.key].rows)
+        for row in rows:
+            for field in ("open", "high", "low", "close"):
+                row[field] = str(float(row[field]) * 1.015)
+        parsed[mark_source.key] = fetch.ParsedCSV(
+            "markPriceKlines", parsed[mark_source.key].columns,
+            tuple(rows), False, "BTCUSDT",
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        self.assertEqual(mark["bucket_results"][0]["bucket_status"], "MISMATCH_UNRESOLVED")
+        self.assertGreater(float(mark["bucket_results"][0]["derived_deviation_pct"]), 1.0)
+        self.assertEqual(mark["status"], "MISMATCH_UNRESOLVED")
+
+    def test_premium_cross_flag_requires_same_bucket_mark_or_index_archive_anomaly(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0.01,
+            mark_scale=1.05, index_scale=1.0,
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        premium = next(item for item in reports if item["dataset"] == "premiumIndexKlines" and item["interval"] == "4h")
+        self.assertEqual(mark["bucket_results"][0]["bucket_status"], "PASS_WITH_ARCHIVE_ANOMALY")
+        self.assertEqual(premium["bucket_results"][0]["bucket_status"], "ANOMALY_FLAGGED")
+        self.assertEqual(premium["status"], "PASS_WITH_FLAGS")
+
+    def test_missing_1h_hour_marks_bucket_incomplete_and_never_uses_direct_value(self):
+        base = int(datetime(2020, 12, 1, 20, tzinfo=timezone.utc).timestamp() * 1000)
+        source = self._hourly_rows("premiumIndexKlines", base, [0.01, 0.011, 0.012])
+        direct = [{
+            "open_time": str(base), "open": "0.01", "high": "0.02",
+            "low": "0.005", "close": "9.99",
+        }]
+        report = fetch._compare_derived(
+            source, direct, "premiumIndexKlines", 4 * 3_600_000,
+            archive_anomaly_buckets=set(),
+        )
+        self.assertEqual(report["status"], "INCOMPLETE")
+        bucket = report["bucket_results"][0]
+        self.assertEqual(bucket["bucket_status"], "INCOMPLETE")
+        self.assertTrue(bucket["direct_ignored"])
+        self.assertEqual(len(report["known_gaps"]), 1)
+        gap = report["known_gaps"][0]
+        self.assertEqual(gap["dataset"], "premiumIndexKlines")
+        self.assertEqual(gap["missing_open_times_utc"], ["2020-12-01T23:00:00Z"])
+        self.assertEqual(gap["reason"], "MISSING_1H_SOURCE_CANDLES")
+
+
+
+
+def metrics_null_fixture_2022_03_01():
+    header = ",".join(core.METRICS_COLUMNS)
+    rows = []
+    start = datetime(2022, 3, 1, tzinfo=timezone.utc)
+    for index in range(288):
+        timestamp = start + timedelta(minutes=5 * index)
+        rows.append(",".join([
+            timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+            "BTCUSDT",
+            "123.4500",
+            "456789.1200",
+            '""',
+            '""',
+            "1.2500",
+            '""',
+        ]))
+    return header + "\n" + "\n".join(rows) + "\n"
+
+
+class MetricsAvailabilityReportTests(unittest.TestCase):
+    def test_metrics_archive_profile_and_manifest_record_empty_columns(self):
+        spec = fetch.ObjectSpec(
+            "BTCUSDT", "metrics", "daily", date(2022, 3, 1), None, "metrics_5m"
+        )
+        payload = make_zip(metrics_null_fixture_2022_03_01())
+        transport = FakeTransport(routes_for(spec, zip_payload=payload))
+        with tempfile.TemporaryDirectory() as temp:
+            report = fetch.run_pilot(
+                temp,
+                transport=transport,
+                plan=(spec,),
+                limits=limits(max_requests=12),
+                wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
+            )
+            record = report["objects"][0]
+            manifest_path = Path(temp) / fetch.MANIFEST_FILENAME
+            self.assertTrue(manifest_path.is_file())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(report["status"], "COMPLETE")
+        self.assertEqual(record["row_count"], 288)
+        self.assertEqual(record["column_profile_row_count"], 288)
+        self.assertEqual(record["column_fill_counts"]["count_toptrader_long_short_ratio"], 0)
+        self.assertEqual(record["column_status"]["count_toptrader_long_short_ratio"], "EMPTY")
+        self.assertEqual(record["column_availability"]["count_toptrader_long_short_ratio"], "UNAVAILABLE")
+        self.assertEqual(
+            manifest["metrics_column_availability"]["count_toptrader_long_short_ratio"]["availability"],
+            "UNAVAILABLE",
+        )
+        self.assertIsNone(
+            manifest["metrics_column_availability"]["count_toptrader_long_short_ratio"]["first_available_period"]
+        )
+        self.assertEqual(
+            manifest["metrics_column_availability"]["sum_open_interest"]["first_available_period"],
+            date(2022, 3, 1).isoformat(),
+        )
+        self.assertEqual(manifest["series"][0]["row_count"], 288)
 
 
 class RequestBudgetTests(unittest.TestCase):
