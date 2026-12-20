@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "generated_at_utc": "2026-12-20T12:59:45.546978+00:00",
-  "binance_server_time_utc": "2026-12-20T12:59:45.479000+00:00",
+  "generated_at_utc": "2026-12-20T14:00:08.649260+00:00",
+  "binance_server_time_utc": "2026-12-20T14:00:08.569000+00:00",
   "source": "https://data-api.binance.vision",
   "market": "Binance Spot",
   "api_key_used": false,
@@ -48,12 +48,12 @@
   "datasets": {
     "BTCUSDT_1h": {
       "file": "data/history/BTCUSDT_1h.csv",
-      "sha256": "1144c652fb18b980cc3b715fbdddd39239c7798eb281f2fdbe10c382acf1f444",
+      "sha256": "40e1ef127167822638c4fe83386c00c673e3bda534ae48510213a8790be4a8e7",
       "quality": {
-        "rows": 34787,
+        "rows": 34789,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-20T11:00:00+00:00",
-        "last_close_utc": "2026-12-20T11:59:59.999000+00:00",
+        "last_open_utc": "2026-12-20T13:00:00+00:00",
+        "last_close_utc": "2026-12-20T13:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -98,11 +98,11 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797764400000,
+        "expected_last_closed_open_ms": 1797771600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
-      "new_rows_this_run": 1,
+      "new_rows_this_run": 2,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 1
@@ -137,7 +137,7 @@
         "freshness_lag_ms": 0,
         "quality_status": "HEALTHY"
       },
-      "new_rows_this_run": 1,
+      "new_rows_this_run": 0,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 0
@@ -179,12 +179,12 @@
     },
     "ETHUSDT_1h": {
       "file": "data/history/ETHUSDT_1h.csv",
-      "sha256": "d9a773b888f2999eabb18ee1206036cb8607b0a4ae7f467ba72de741419f5b54",
+      "sha256": "d0ce705c4d1fdda4e3d05240ec9013bc2ac677a8d8cfcd9719664f0aff714f11",
       "quality": {
-        "rows": 34787,
+        "rows": 34789,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-20T11:00:00+00:00",
-        "last_close_utc": "2026-12-20T11:59:59.999000+00:00",
+        "last_open_utc": "2026-12-20T13:00:00+00:00",
+        "last_close_utc": "2026-12-20T13:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -229,11 +229,11 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797764400000,
+        "expected_last_closed_open_ms": 1797771600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
-      "new_rows_this_run": 1,
+      "new_rows_this_run": 2,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 1
@@ -268,7 +268,7 @@
         "freshness_lag_ms": 0,
         "quality_status": "HEALTHY"
       },
-      "new_rows_this_run": 1,
+      "new_rows_this_run": 0,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 0
@@ -310,12 +310,12 @@
     },
     "SOLUSDT_1h": {
       "file": "data/history/SOLUSDT_1h.csv",
-      "sha256": "ede4d6006ff455310ad0cad6dc15119ec78d1a30f4e16ed84e1aaf2b12bccf5a",
+      "sha256": "6c6b32dbb0651881c408fcc2682e864cec42edfdf437c2f1be94290bba381f25",
       "quality": {
-        "rows": 34787,
+        "rows": 34789,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-20T11:00:00+00:00",
-        "last_close_utc": "2026-12-20T11:59:59.999000+00:00",
+        "last_open_utc": "2026-12-20T13:00:00+00:00",
+        "last_close_utc": "2026-12-20T13:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -360,11 +360,11 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797764400000,
+        "expected_last_closed_open_ms": 1797771600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
-      "new_rows_this_run": 1,
+      "new_rows_this_run": 2,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 1
@@ -399,7 +399,7 @@
         "freshness_lag_ms": 0,
         "quality_status": "HEALTHY"
       },
-      "new_rows_this_run": 1,
+      "new_rows_this_run": 0,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 0
@@ -441,12 +441,12 @@
     },
     "XRPUSDT_1h": {
       "file": "data/history/XRPUSDT_1h.csv",
-      "sha256": "b09da045f1d72ce0e7ff22c75ebda5696eec0b02125fa007afd6a4df3e162913",
+      "sha256": "ad1740af8a557d3183eab99c77313c9c372e8693ca0c7fea3bd71582c7e209b3",
       "quality": {
-        "rows": 34787,
+        "rows": 34789,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-20T11:00:00+00:00",
-        "last_close_utc": "2026-12-20T11:59:59.999000+00:00",
+        "last_open_utc": "2026-12-20T13:00:00+00:00",
+        "last_close_utc": "2026-12-20T13:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -491,11 +491,11 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797764400000,
+        "expected_last_closed_open_ms": 1797771600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
-      "new_rows_this_run": 1,
+      "new_rows_this_run": 2,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 1
@@ -530,7 +530,7 @@
         "freshness_lag_ms": 0,
         "quality_status": "HEALTHY"
       },
-      "new_rows_this_run": 1,
+      "new_rows_this_run": 0,
       "recovered_rows_this_run": 0,
       "recovery_attempts": [],
       "recovery_skipped_known_halt_intervals": 0
