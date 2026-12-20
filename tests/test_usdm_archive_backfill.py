@@ -425,7 +425,19 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
             manifest = store.read_json(backfill.MANIFEST_PATH)
             checkpoint = store.read_json(backfill.CHECKPOINT_PATH)
 
-        self.assertTrue(output_path.is_file(), report["stop_reason"])
+        self.assertTrue(
+            output_path.is_file(),
+            json.dumps({
+                "status": report["status"], "stop_reason": report["stop_reason"],
+                "objects_verified_total": report["objects_verified_total"],
+                "objects_in_plan": report["objects_in_plan"],
+                "object_states": [
+                    (item.get("status"), item.get("key"), item.get("gap"))
+                    for item in checkpoint["objects"]
+                ],
+                "calls": [item["url"] for item in transport.calls],
+            }, sort_keys=True),
+        )
         self.assertEqual(len(hourly), 4)
         self.assertIn("sum_open_interest_last", fields)
         self.assertEqual(
@@ -532,7 +544,19 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
                 f"{backfill.ROOT}/premium_index_klines/4h/BTCUSDT.csv"
             )
 
-        self.assertTrue(one_hour_path.is_file(), result["stop_reason"])
+        self.assertTrue(
+            one_hour_path.is_file(),
+            json.dumps({
+                "status": result["status"], "stop_reason": result["stop_reason"],
+                "objects_verified_total": result["objects_verified_total"],
+                "objects_in_plan": result["objects_in_plan"],
+                "object_states": [
+                    (item.get("status"), item.get("key"), item.get("gap"))
+                    for item in manifest["objects"]
+                ],
+                "calls": [item["url"] for item in FakeTransport(routes).calls],
+            }, sort_keys=True),
+        )
         self.assertFalse(four_hour_path.exists())
         relevant = [item for item in manifest["known_gaps"]
                     if item.get("dataset") == "premiumIndexKlines"]
