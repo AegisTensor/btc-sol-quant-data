@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import sys
 import tempfile
 import threading
@@ -230,7 +231,7 @@ class BackfillExecutionTests(unittest.TestCase):
         self.assertEqual(report["status"], "COMPLETE_WITH_ABSENCES")
         self.assertEqual(report["known_gap_count"], 1)
         self.assertEqual(checkpoint["objects"][0]["status"], "ABSENT_CONFIRMED")
-        self.assertEqual(checkpoint["objects"][0]["absence_date"], "2023-01-01")
+        self.assertEqual(checkpoint["objects"][0]["gap"]["date"], "2023-01-01")
         self.assertEqual(report["data_gate_usdm"]["status"], "DEGRADED")
         self.assertTrue(any(
             item.startswith("classified_archive_or_aggregation_gaps:")
@@ -286,6 +287,16 @@ class BackfillExecutionTests(unittest.TestCase):
             )
             self.assertEqual(len(transport.calls) - first_calls, 2)
             self.assertEqual(resumed["objects_verified_total"], 2)
+            store = fetch.OutputStore(temp)
+            _, funding_events = backfill._read_csv(
+                store.safe_path(f"{backfill.ROOT}/funding_rate/events/BTCUSDT.csv")
+            )
+            _, funding_hourly = backfill._read_csv(
+                store.safe_path(f"{backfill.ROOT}/funding_rate/1h/BTCUSDT.csv")
+            )
+            self.assertEqual(len(funding_events), 1)
+            self.assertEqual(funding_hourly[0]["funding_event_count"], "1")
+            self.assertEqual(funding_hourly[0]["funding_rate_last"], "0.0001")
 
     def test_stable_csv_bytes_across_two_independent_executions(self):
         spec = self._price_spec()
@@ -316,14 +327,291 @@ class BackfillExecutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             self._run(temp, (spec,), FakeTransport(routes))
             manifest = fetch.OutputStore(temp).read_json(backfill.MANIFEST_PATH)
-        self.assertTrue(manifest["source_zip_hashes"])
-        self.assertTrue(manifest["outputs"])
-        for item in manifest["source_zip_hashes"]:
+        self.assertGreater(manifest["source_zip_count"], 0)
+        verified_objects = [
+            item for item in manifest["objects"] if item["status"] == "PRESENT_VERIFIED"
+        ]
+        self.assertTrue(verified_objects)
+        for item in verified_objects:
             self.assertEqual(len(item["source_zip_sha256"]), 64)
             self.assertTrue(item["checksum_verified"])
+            self.assertNotIn("url", item)
+            self.assertNotIn("csv_member", item)
         for item in manifest["outputs"]:
             self.assertEqual(len(item["sha256"]), 64)
         self.assertFalse(manifest["parameters"]["metrics_5m_raw_saved"])
+
+
+
+
+def metrics_day_csv(day: date, *, empty_columns: bool, duplicate_first: bool) -> str:
+    header = ",".join(core.METRICS_COLUMNS)
+    values = (
+        ["100", "200", "", "", "1.5", ""]
+        if empty_columns else ["100", "200", "3", "4", "5", "6"]
+    )
+    timestamps = [
+        datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc),
+        datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc) + timedelta(minutes=5),
+    ]
+    rows = []
+    for index, timestamp in enumerate(timestamps):
+        row = ",".join([
+            timestamp.strftime("%Y-%m-%d %H:%M:%S"), "BTCUSDT", *values,
+        ])
+        rows.append(row)
+        if index == 0 and duplicate_first:
+            rows.append(row)
+    return header + "\n" + "\n".join(rows) + "\n"
+
+
+def direct_aggregate_csv(rows, dataset):
+    lines = []
+    for row in rows:
+        fields = [
+            row["open_time"], row["open"], row["high"], row["low"], row["close"],
+            row.get("volume", "0"), row["close_time"], row.get("quote_asset_volume", "0"),
+            row.get("number_of_trades", "0"),
+            row.get("taker_buy_base_asset_volume", "0"),
+            row.get("taker_buy_quote_asset_volume", "0"), "0",
+        ]
+        lines.append(",".join(str(value) for value in fields))
+    return "\n".join(lines) + "\n"
+
+
+class BackfillExpandedIntegrationTests(unittest.TestCase):
+    def test_metrics_multi_day_backfill_writes_aggregates_and_rle_profiles(self):
+        days = (
+            (date(2020, 12, 1), False, True),
+            (date(2020, 12, 2), False, True),
+            (date(2022, 3, 1), True, False),
+            (date(2022, 3, 2), True, False),
+        )
+        plan = tuple(
+            fetch.ObjectSpec("BTCUSDT", "metrics", "daily", day, None, "metrics_5m")
+            for day, _, _ in days
+        )
+        routes = {}
+        for day, empty, duplicate in days:
+            spec = next(item for item in plan if item.when == day)
+            add_routes(
+                routes, spec,
+                make_zip(metrics_day_csv(
+                    day, empty_columns=empty, duplicate_first=duplicate
+                )),
+            )
+        transport = FakeTransport(routes)
+        now = datetime(2022, 4, 15, tzinfo=timezone.utc)
+        clock = FakeClock()
+        with tempfile.TemporaryDirectory() as temp:
+            report = backfill.run_backfill(
+                temp, symbol="BTCUSDT", from_month="2020-12", to_month="2022-03",
+                transport=transport, limits=tiny_limits(),
+                wall_clock=fixed_clock(now), monotonic_clock=clock,
+                sleeper=clock.sleep, discover_bounds=False, plan_override=plan,
+            )
+            store = fetch.OutputStore(temp)
+            output_path = store.safe_path(
+                f"{backfill.ROOT}/metrics/1h/BTCUSDT.csv"
+            )
+            fields, hourly = backfill._read_csv(output_path)
+            profile_path = store.safe_path(
+                backfill._metrics_profile_report_path("BTCUSDT")
+            )
+            profile = store.read_json(backfill._metrics_profile_report_path("BTCUSDT"))
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            checkpoint = store.read_json(backfill.CHECKPOINT_PATH)
+
+        self.assertTrue(output_path.is_file())
+        self.assertEqual(len(hourly), 4)
+        self.assertIn("sum_open_interest_last", fields)
+        self.assertEqual(
+            [item["duplicate_exact_count"] for item in manifest["objects"]],
+            [1, 1, 0, 0],
+        )
+        self.assertEqual(profile["day_count"], 4)
+        self.assertEqual(profile["run_count"], 2)
+        self.assertEqual(profile["runs"][0]["start_date"], "2020-12-01")
+        self.assertEqual(profile["runs"][0]["end_date"], "2020-12-02")
+        self.assertEqual(profile["runs"][0]["columns"]["sum_open_interest"], "FULL")
+        self.assertEqual(profile["runs"][1]["start_date"], "2022-03-01")
+        self.assertEqual(profile["runs"][1]["end_date"], "2022-03-02")
+        self.assertEqual(profile["runs"][1]["columns"]["count_toptrader_long_short_ratio"], "EMPTY")
+        self.assertEqual(profile["runs"][1]["columns"]["sum_taker_long_short_vol_ratio"], "EMPTY")
+        self.assertNotIn("metrics_daily_profiles", manifest)
+        self.assertNotIn("column_status", manifest["objects"][0])
+        self.assertNotIn("metrics_profile", manifest["objects"][0])
+        self.assertNotIn("validation", manifest["arbitration_sample"])
+        self.assertNotIn("metrics_day_profiles", checkpoint)
+        self.assertNotIn("probe_cache", checkpoint)
+        self.assertIn(
+            f"{backfill.ROOT}/metrics/1h/BTCUSDT.csv",
+            [item["path"] for item in report["output_file_sizes"]],
+        )
+        self.assertTrue(any(
+            item["path"].endswith("metrics_column_profiles_BTCUSDT.json")
+            for item in report["output_file_sizes"]
+        ))
+        self.assertTrue(any("metrics_column_empty" in warning
+                            for warning in report["data_gate_usdm"]["warnings"]))
+
+    def test_arbitration_bucket_detail_is_external_and_manifest_keeps_counts_only(self):
+        sample_month = date(2023, 2, 1)
+        plan = []
+        routes = {}
+        for dataset in backfill.PRICE_FAMILIES:
+            source_spec = fetch.ObjectSpec(
+                "BTCUSDT", dataset, "monthly", sample_month, "1h", "primary_1h"
+            )
+            source_text = kline_csv(datetime(2023, 2, 1, tzinfo=timezone.utc), 24)
+            source_payload = make_zip(source_text)
+            add_routes(routes, source_spec, source_payload)
+            parsed = core.parse_csv(source_text.encode(), dataset, "BTCUSDT")
+            for interval, millis in (("4h", 4 * 3_600_000), ("1d", 24 * 3_600_000)):
+                direct_spec = fetch.ObjectSpec(
+                    "BTCUSDT", dataset, "monthly", sample_month, interval,
+                    f"direct_validation_{interval}",
+                )
+                aggregated, discarded = core.aggregate_ohlcv_1h(
+                    parsed.rows, millis, dataset
+                )
+                self.assertEqual(discarded, ())
+                direct_payload = make_zip(direct_aggregate_csv(aggregated, dataset))
+                add_routes(routes, direct_spec, direct_payload)
+                plan.append(direct_spec)
+            plan.insert(len(plan) - 2, source_spec)
+
+        transport = FakeTransport(routes)
+        now = datetime(2023, 4, 15, tzinfo=timezone.utc)
+        clock = FakeClock()
+        with tempfile.TemporaryDirectory() as temp:
+            result = backfill.run_backfill(
+                temp, symbol="BTCUSDT", from_month="2023-01", to_month="2023-03",
+                transport=transport, limits=tiny_limits(100),
+                wall_clock=fixed_clock(now), monotonic_clock=clock,
+                sleeper=clock.sleep, discover_bounds=False, plan_override=tuple(plan),
+            )
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            detail_path = backfill._arbitration_report_path("BTCUSDT")
+            detail = store.read_json(detail_path)
+
+        self.assertEqual(manifest["arbitration_sample"]["status"], "COMPLETE")
+        self.assertEqual(manifest["arbitration_sample"]["validation_count"], 8)
+        self.assertEqual(manifest["arbitration_sample"]["bucket_count"], 28)
+        self.assertNotIn("validation", manifest["arbitration_sample"])
+        self.assertTrue(detail["validation"])
+        self.assertTrue(any(item.get("bucket_results") for item in detail["validation"]))
+        self.assertEqual(
+            manifest["arbitration_sample"]["details_sha256"],
+            next(item["sha256"] for item in result["output_file_sizes"]
+                 if item["path"] == detail_path),
+        )
+
+    def test_premium_incomplete_buckets_and_missing_hour_are_recorded(self):
+        spec = fetch.ObjectSpec(
+            "BTCUSDT", "premiumIndexKlines", "monthly", date(2023, 1, 1), "1h", "primary_1h"
+        )
+        rows = kline_csv(datetime(2023, 1, 1, tzinfo=timezone.utc), 4).splitlines()
+        sparse_payload = make_zip("\n".join([rows[0], rows[1], rows[3]]) + "\n")
+        routes = {}
+        add_routes(routes, spec, sparse_payload)
+        with tempfile.TemporaryDirectory() as temp:
+            result = BackfillExecutionTests()._run(
+                temp, (spec,), FakeTransport(routes)
+            )
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            one_hour_path = store.safe_path(
+                f"{backfill.ROOT}/premium_index_klines/1h/BTCUSDT.csv"
+            )
+            four_hour_path = store.safe_path(
+                f"{backfill.ROOT}/premium_index_klines/4h/BTCUSDT.csv"
+            )
+
+        self.assertTrue(one_hour_path.is_file())
+        self.assertFalse(four_hour_path.exists())
+        relevant = [item for item in manifest["known_gaps"]
+                    if item.get("dataset") == "premiumIndexKlines"]
+        self.assertTrue(relevant)
+        self.assertEqual(
+            {item.get("interval") for item in relevant if "interval" in item},
+            {"1h", "4h", "1d"},
+        )
+        self.assertTrue(all(item.get("classified") for item in relevant))
+        self.assertTrue(any(
+            item["path"].endswith("premium_index_klines/1h/BTCUSDT.csv")
+            for item in result["output_file_sizes"]
+        ))
+
+    def test_seven_year_synthetic_plan_keeps_manifest_and_checkpoint_compact(self):
+        now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+        plan, pending, sample = backfill.build_backfill_plan(
+            "BTCUSDT", date(2020, 1, 1), date(2026, 11, 1), now
+        )
+        records = [
+            backfill._compact_object_record(spec, {
+                "status": "PRESENT_VERIFIED", "row_count": 288,
+                "checksum_expected_sha256": "a" * 64,
+                "source_zip_sha256": "b" * 64,
+                "checksum_verified": True, "zip_bytes": 12345,
+                "first_timestamp_ms": 1609459200000,
+                "last_timestamp_ms": 1609545600000,
+                "downloaded_at_utc": "2026-12-20T00:00:00+00:00",
+            })
+            for spec in plan
+        ]
+        checkpoint = {
+            "schema_version": backfill.CHECKPOINT_SCHEMA_VERSION,
+            "pipeline_version": backfill.PIPELINE_VERSION,
+            "symbol": "BTCUSDT", "from": "2020-01", "to": "2026-11",
+            "plan_sha256": "c" * 64,
+            "plan": [backfill._plan_item(item) for item in plan],
+            "pending_publication": pending,
+            "sample_month": sample.isoformat() if sample else None,
+            "cursor": len(plan), "objects": records,
+            "boundary_discovery": {
+                "granularity": "monthly",
+                "source": "data.binance.vision monthly klines 1h .CHECKSUM",
+                "first_available_month": "2019-09",
+                "last_available_month": "2026-11",
+                "first_confidence": "EXACT_MONTHLY_BOUNDARY",
+                "last_confidence": "SEARCH_SCOPE_END_PRESENT",
+                "probe_count": 24,
+            },
+        }
+        manifest = {
+            "schema_version": 1, "pipeline_version": backfill.PIPELINE_VERSION,
+            "market": "USD_M", "symbol": "BTCUSDT",
+            "requested_range": {"from": "2020-01", "to": "2026-11"},
+            "generated_at_utc": "2026-12-20T00:00:00+00:00",
+            "boundary_discovery": checkpoint["boundary_discovery"],
+            "objects": records, "pending_publication": pending,
+            "family_coverage": {}, "outputs": [], "known_gaps": [],
+            "anomalies": {"flagged_bucket_count": 0},
+            "arbitration_sample": {
+                "status": "COMPLETE", "sample_month": "2023-06",
+                "validation_count": 8, "bucket_count": 28,
+                "bucket_status_counts": {"PASS": 28},
+                "details_path": "reports/futures_um_arbitration_BTCUSDT.json",
+            },
+            "metrics_column_profiles": {
+                "path": "reports/futures_um_metrics_column_profiles_BTCUSDT.json",
+                "bytes": 4096, "sha256": "d" * 64,
+            },
+        }
+        manifest_bytes = json.dumps(
+            manifest, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        checkpoint_bytes = json.dumps(
+            checkpoint, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+
+        self.assertGreater(len(plan), 2500)
+        self.assertLess(len(manifest_bytes), 2 * 1024 * 1024)
+        self.assertLess(len(checkpoint_bytes) / len(plan), 1024)
+        self.assertNotIn(b"validation_rows", checkpoint_bytes)
+        self.assertNotIn(b"metrics_day_profiles", checkpoint_bytes)
 
 
 if __name__ == "__main__":

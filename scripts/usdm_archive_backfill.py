@@ -1296,9 +1296,12 @@ def run_backfill(
     _finalize_funding(store, symbol)
     gaps.extend({
         "symbol": symbol, "dataset": record.get("dataset"),
-        "period_start": record.get("period_start"), "date": record.get("absence_date"),
-        "object_key": record.get("object_key"), "reason": record.get("reason"),
-        "status": record.get("status"), "source": "checksum_404", "classified": True,
+        "period_start": record.get("period_start"),
+        "date": (record.get("gap") or {}).get("date"),
+        "object_key": record.get("object_key"),
+        "reason": (record.get("gap") or {}).get("reason"),
+        "status": record.get("status"),
+        "source": "checksum_404", "classified": True,
     } for record in checkpoint["objects"]
       if isinstance(record, Mapping) and record.get("status") == "ABSENT_CONFIRMED")
 
