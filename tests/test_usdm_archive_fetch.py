@@ -489,6 +489,33 @@ class ArchiveObjectTests(unittest.TestCase):
         self.assertEqual(grouped[0]["period_start"], "2021-09-27")
         self.assertEqual(len(transport.calls), 1)
 
+    def test_resume_accepts_nonblocking_postlaunch_checksum_absence(self):
+        spec = fetch.ObjectSpec(
+            "ETHUSDT", "metrics", "daily", date(2021, 9, 27), None, "metrics_5m"
+        )
+        now = lambda: datetime(2021, 10, 1, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as temp:
+            first_transport = FakeTransport({
+                spec.checksum_url: fetch.HTTPResponse(404, {}, b""),
+            })
+            first = fetch.run_pilot(
+                temp, symbol="ETHUSDT", transport=first_transport, plan=(spec,),
+                limits=limits(max_requests=12), wall_clock=now,
+            )
+            self.assertEqual(first["status"], "COMPLETE_WITH_ABSENCES")
+            second_transport = FakeTransport({})
+            resumed = fetch.run_pilot(
+                temp, symbol="ETHUSDT", transport=second_transport, plan=(spec,),
+                limits=limits(max_requests=12), wall_clock=now,
+            )
+        self.assertEqual(resumed["status"], "COMPLETE_WITH_ABSENCES")
+        self.assertEqual(resumed["cursor"], 1)
+        self.assertEqual(
+            resumed["objects"][0]["status"],
+            "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE",
+        )
+        self.assertEqual(second_transport.calls, [])
+
     def test_zip_404_after_successful_checksum_is_inconsistent_and_halts(self):
         spec = one_spec()
         routes = routes_for(spec)

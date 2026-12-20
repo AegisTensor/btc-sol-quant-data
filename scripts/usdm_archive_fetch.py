@@ -1745,7 +1745,9 @@ def run_pilot(
     for index in range(cursor):
         record = objects[index]
         if not isinstance(record, Mapping) or record.get("status") not in {
-            "VERIFIED", "ABSENT_CONFIRMED"
+            "VERIFIED",
+            "ABSENT_CONFIRMED",
+            "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE",
         }:
             raise PlanError(f"checkpoint cursor advanced past unfinished object {index}")
         if record.get("status") == "VERIFIED":
