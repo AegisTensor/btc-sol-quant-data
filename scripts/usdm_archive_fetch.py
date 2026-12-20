@@ -1923,6 +1923,16 @@ def run_pilot(
                 "object_key": effective_plan[cursor].key,
             }
 
+    if state == "COMPLETE" and any(
+        isinstance(item, Mapping)
+        and item.get("status") in {
+            "ABSENT_CONFIRMED",
+            "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE",
+        }
+        for item in objects
+    ):
+        state = "COMPLETE_WITH_ABSENCES"
+
     checkpoint["symbol"] = symbol
     checkpoint["cursor"] = cursor
     checkpoint["objects"] = objects
@@ -2071,7 +2081,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "checkpoint": report["output_checkpoint"],
         "aggregation_validation": report["aggregation_validation"],
     }, indent=2))
-    return 0 if report["status"] == "COMPLETE" else 2
+    return 0 if report["status"] in {"COMPLETE", "COMPLETE_WITH_ABSENCES"} else 2
 
 
 if __name__ == "__main__":
