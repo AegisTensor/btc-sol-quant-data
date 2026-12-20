@@ -1190,6 +1190,21 @@ def run_backfill(
     if arbitration.get("status") == "MISMATCH_UNRESOLVED":
         gate["errors"].append("arbitration_sample_mismatch_unresolved")
         gate["status"] = "BLOCKED"
+    if gaps:
+        warning = f"classified_archive_or_aggregation_gaps:{len(gaps)}"
+        if warning not in gate["warnings"]:
+            gate["warnings"].append(warning)
+        if gate["status"] == "CURRENT":
+            gate["status"] = "DEGRADED"
+    for profile in checkpoint.get("metrics_day_profiles", {}).values():
+        profile_date = profile.get("date", "unknown")
+        for column, state in profile.get("column_status", {}).items():
+            if state in {"EMPTY", "PARTIAL"}:
+                warning = f"metrics_column_{state.lower()}:{profile_date}:{column}"
+                if warning not in gate["warnings"]:
+                    gate["warnings"].append(warning)
+                if gate["status"] == "CURRENT":
+                    gate["status"] = "DEGRADED"
     if pending and gate["status"] == "CURRENT":
         gate["status"] = "DEGRADED"
     manifest["data_gate_usdm"] = gate

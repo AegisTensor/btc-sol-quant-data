@@ -231,6 +231,11 @@ class BackfillExecutionTests(unittest.TestCase):
         self.assertEqual(report["known_gap_count"], 1)
         self.assertEqual(checkpoint["objects"][0]["status"], "ABSENT_CONFIRMED")
         self.assertEqual(checkpoint["objects"][0]["absence_date"], "2023-01-01")
+        self.assertEqual(report["data_gate_usdm"]["status"], "DEGRADED")
+        self.assertTrue(any(
+            item.startswith("classified_archive_or_aggregation_gaps:")
+            for item in report["data_gate_usdm"]["warnings"]
+        ))
         self.assertEqual([call["url"] for call in transport.calls], [spec.checksum_url])
 
     def test_corrupt_zip_with_valid_checksum_halts(self):
