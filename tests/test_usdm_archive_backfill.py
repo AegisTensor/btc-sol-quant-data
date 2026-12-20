@@ -530,6 +530,9 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
             one_hour_path = store.safe_path(
                 f"{backfill.ROOT}/premium_index_klines/1h/BTCUSDT.csv"
             )
+            four_hour_path = store.safe_path(
+                f"{backfill.ROOT}/premium_index_klines/4h/BTCUSDT.csv"
+            )
             one_hour_exists = one_hour_path.is_file()
             four_hour_exists = four_hour_path.exists()
 
