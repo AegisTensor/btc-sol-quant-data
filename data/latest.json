@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "generated_at_utc": "2026-12-20T08:53:19.195523+00:00",
-  "binance_server_time_utc": "2026-12-20T08:53:19.141000+00:00",
+  "generated_at_utc": "2026-12-20T09:45:47.441162+00:00",
+  "binance_server_time_utc": "2026-12-20T09:45:47.377000+00:00",
   "source": "https://data-api.binance.vision",
   "market": "Binance Spot",
   "known_market_events": [
@@ -45,10 +45,10 @@
     "BTCUSDT_1h": {
       "file": "data/history/BTCUSDT_1h.csv",
       "quality": {
-        "rows": 34783,
+        "rows": 34784,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-20T07:00:00+00:00",
-        "last_close_utc": "2026-12-20T07:59:59.999000+00:00",
+        "last_open_utc": "2026-12-20T08:00:00+00:00",
+        "last_close_utc": "2026-12-20T08:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -93,28 +93,11 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797750000000,
+        "expected_last_closed_open_ms": 1797753600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
       "last_72_closed_candles": [
-        {
-          "symbol": "BTCUSDT",
-          "interval": "1h",
-          "open_time_ms": "1797494400000",
-          "open_time_utc": "2026-12-17T08:00:00+00:00",
-          "open": "45222.96000000",
-          "high": "45295.59000000",
-          "low": "44819.27000000",
-          "close": "44896.05000000",
-          "volume": "886.95424000",
-          "close_time_ms": "1797497999999",
-          "close_time_utc": "2026-12-17T08:59:59.999000+00:00",
-          "quote_asset_volume": "39994337.12559090",
-          "number_of_trades": "137762",
-          "taker_buy_base_asset_volume": "421.43160000",
-          "taker_buy_quote_asset_volume": "19007561.93950600"
-        },
         {
           "symbol": "BTCUSDT",
           "interval": "1h",
@@ -1321,6 +1304,23 @@
           "number_of_trades": "76222",
           "taker_buy_base_asset_volume": "125.81316000",
           "taker_buy_quote_asset_volume": "5849611.17870860"
+        },
+        {
+          "symbol": "BTCUSDT",
+          "interval": "1h",
+          "open_time_ms": "1797753600000",
+          "open_time_utc": "2026-12-20T08:00:00+00:00",
+          "open": "46556.06000000",
+          "high": "46667.86000000",
+          "low": "46491.49000000",
+          "close": "46589.47000000",
+          "volume": "254.12240000",
+          "close_time_ms": "1797757199999",
+          "close_time_utc": "2026-12-20T08:59:59.999000+00:00",
+          "quote_asset_volume": "11838869.11575130",
+          "number_of_trades": "71611",
+          "taker_buy_base_asset_volume": "136.55876000",
+          "taker_buy_quote_asset_volume": "6362193.89078500"
         }
       ]
     },
@@ -3839,10 +3839,10 @@
     "ETHUSDT_1h": {
       "file": "data/history/ETHUSDT_1h.csv",
       "quality": {
-        "rows": 34783,
+        "rows": 34784,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-20T07:00:00+00:00",
-        "last_close_utc": "2026-12-20T07:59:59.999000+00:00",
+        "last_open_utc": "2026-12-20T08:00:00+00:00",
+        "last_close_utc": "2026-12-20T08:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -3887,28 +3887,11 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797750000000,
+        "expected_last_closed_open_ms": 1797753600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
       "last_72_closed_candles": [
-        {
-          "symbol": "ETHUSDT",
-          "interval": "1h",
-          "open_time_ms": "1797494400000",
-          "open_time_utc": "2026-12-17T08:00:00+00:00",
-          "open": "1407.22000000",
-          "high": "1411.55000000",
-          "low": "1400.92000000",
-          "close": "1403.12000000",
-          "volume": "16808.05500000",
-          "close_time_ms": "1797497999999",
-          "close_time_utc": "2026-12-17T08:59:59.999000+00:00",
-          "quote_asset_volume": "23652724.41913500",
-          "number_of_trades": "89104",
-          "taker_buy_base_asset_volume": "9695.07340000",
-          "taker_buy_quote_asset_volume": "13646289.23460600"
-        },
         {
           "symbol": "ETHUSDT",
           "interval": "1h",
@@ -5115,6 +5098,23 @@
           "number_of_trades": "51536",
           "taker_buy_base_asset_volume": "2362.88230000",
           "taker_buy_quote_asset_volume": "3652614.01229000"
+        },
+        {
+          "symbol": "ETHUSDT",
+          "interval": "1h",
+          "open_time_ms": "1797753600000",
+          "open_time_utc": "2026-12-20T08:00:00+00:00",
+          "open": "1550.98000000",
+          "high": "1553.72000000",
+          "low": "1547.17000000",
+          "close": "1552.36000000",
+          "volume": "4816.90490000",
+          "close_time_ms": "1797757199999",
+          "close_time_utc": "2026-12-20T08:59:59.999000+00:00",
+          "quote_asset_volume": "7473820.62519000",
+          "number_of_trades": "41139",
+          "taker_buy_base_asset_volume": "2565.68160000",
+          "taker_buy_quote_asset_volume": "3981210.17442200"
         }
       ]
     },
@@ -7633,10 +7633,10 @@
     "SOLUSDT_1h": {
       "file": "data/history/SOLUSDT_1h.csv",
       "quality": {
-        "rows": 34783,
+        "rows": 34784,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-20T07:00:00+00:00",
-        "last_close_utc": "2026-12-20T07:59:59.999000+00:00",
+        "last_open_utc": "2026-12-20T08:00:00+00:00",
+        "last_close_utc": "2026-12-20T08:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -7681,28 +7681,11 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797750000000,
+        "expected_last_closed_open_ms": 1797753600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
       "last_72_closed_candles": [
-        {
-          "symbol": "SOLUSDT",
-          "interval": "1h",
-          "open_time_ms": "1797494400000",
-          "open_time_utc": "2026-12-17T08:00:00+00:00",
-          "open": "56.12000000",
-          "high": "56.50000000",
-          "low": "56.00000000",
-          "close": "56.22000000",
-          "volume": "79398.62600000",
-          "close_time_ms": "1797497999999",
-          "close_time_utc": "2026-12-17T08:59:59.999000+00:00",
-          "quote_asset_volume": "4467913.29245000",
-          "number_of_trades": "12403",
-          "taker_buy_base_asset_volume": "41505.77400000",
-          "taker_buy_quote_asset_volume": "2335601.13588000"
-        },
         {
           "symbol": "SOLUSDT",
           "interval": "1h",
@@ -8909,6 +8892,23 @@
           "number_of_trades": "8783",
           "taker_buy_base_asset_volume": "26728.25200000",
           "taker_buy_quote_asset_volume": "1593782.14127000"
+        },
+        {
+          "symbol": "SOLUSDT",
+          "interval": "1h",
+          "open_time_ms": "1797753600000",
+          "open_time_utc": "2026-12-20T08:00:00+00:00",
+          "open": "59.70000000",
+          "high": "59.83000000",
+          "low": "59.54000000",
+          "close": "59.75000000",
+          "volume": "35349.69200000",
+          "close_time_ms": "1797757199999",
+          "close_time_utc": "2026-12-20T08:59:59.999000+00:00",
+          "quote_asset_volume": "2110659.93805000",
+          "number_of_trades": "7007",
+          "taker_buy_base_asset_volume": "18074.41800000",
+          "taker_buy_quote_asset_volume": "1079218.37612000"
         }
       ]
     },
@@ -11427,10 +11427,10 @@
     "XRPUSDT_1h": {
       "file": "data/history/XRPUSDT_1h.csv",
       "quality": {
-        "rows": 34783,
+        "rows": 34784,
         "first_open_utc": "2023-01-01T00:00:00+00:00",
-        "last_open_utc": "2026-12-20T07:00:00+00:00",
-        "last_close_utc": "2026-12-20T07:59:59.999000+00:00",
+        "last_open_utc": "2026-12-20T08:00:00+00:00",
+        "last_close_utc": "2026-12-20T08:59:59.999000+00:00",
         "gaps_count": 1,
         "gap_ranges_count": 1,
         "gap_examples": [
@@ -11475,28 +11475,11 @@
         ],
         "duplicate_rows_collapsed": 0,
         "freshness_status": "CURRENT",
-        "expected_last_closed_open_ms": 1797750000000,
+        "expected_last_closed_open_ms": 1797753600000,
         "freshness_lag_ms": 0,
         "quality_status": "KNOWN_MARKET_HALT"
       },
       "last_72_closed_candles": [
-        {
-          "symbol": "XRPUSDT",
-          "interval": "1h",
-          "open_time_ms": "1797494400000",
-          "open_time_utc": "2026-12-17T08:00:00+00:00",
-          "open": "0.75610000",
-          "high": "0.75920000",
-          "low": "0.75400000",
-          "close": "0.75540000",
-          "volume": "4688973.60000000",
-          "close_time_ms": "1797497999999",
-          "close_time_utc": "2026-12-17T08:59:59.999000+00:00",
-          "quote_asset_volume": "3546414.58366000",
-          "number_of_trades": "12114",
-          "taker_buy_base_asset_volume": "2070216.00000000",
-          "taker_buy_quote_asset_volume": "1566196.38729000"
-        },
         {
           "symbol": "XRPUSDT",
           "interval": "1h",
@@ -12703,6 +12686,23 @@
           "number_of_trades": "4333",
           "taker_buy_base_asset_volume": "651096.40000000",
           "taker_buy_quote_asset_volume": "509398.99758000"
+        },
+        {
+          "symbol": "XRPUSDT",
+          "interval": "1h",
+          "open_time_ms": "1797753600000",
+          "open_time_utc": "2026-12-20T08:00:00+00:00",
+          "open": "0.78370000",
+          "high": "0.78420000",
+          "low": "0.78170000",
+          "close": "0.78320000",
+          "volume": "893210.40000000",
+          "close_time_ms": "1797757199999",
+          "close_time_utc": "2026-12-20T08:59:59.999000+00:00",
+          "quote_asset_volume": "699545.49144000",
+          "number_of_trades": "4546",
+          "taker_buy_base_asset_volume": "427799.80000000",
+          "taker_buy_quote_asset_volume": "335043.96068000"
         }
       ]
     },
