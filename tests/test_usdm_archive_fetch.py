@@ -183,7 +183,7 @@ class PilotPlanningTests(unittest.TestCase):
                     month=PILOT_MONTH, limits=limits(max_requests=300),
                 )
             self.assertEqual(transport.calls, [])
-            self.assertFalse(Path(temp).exists())
+            self.assertFalse((Path(temp) / "DAMDUSDT").exists())
 
     def test_cli_rejects_unapproved_symbol_during_argument_parsing(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -597,10 +597,11 @@ class ForensicFailureTests(unittest.TestCase):
             limits=configured or limits(max_requests=12),
             wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
         )
+        symbol_output = Path(temp) / spec.symbol
         checkpoint = json.loads(
-            (Path(temp) / "BTCUSDT" / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+            (symbol_output / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
         )
-        return temp, report, checkpoint
+        return str(symbol_output), report, checkpoint
 
     def test_schema_mismatch_keeps_zip_and_records_header_columns_rows_and_exact_cause(self):
         spec = one_spec("klines")
@@ -967,7 +968,7 @@ class MetricsAvailabilityReportTests(unittest.TestCase):
                 wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
             )
             record = report["objects"][0]
-            manifest_path = Path(temp) / fetch.MANIFEST_FILENAME
+            manifest_path = Path(temp) / "BTCUSDT" / fetch.MANIFEST_FILENAME
             self.assertTrue(manifest_path.is_file())
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
