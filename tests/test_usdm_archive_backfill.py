@@ -232,6 +232,9 @@ class BackfillExecutionTests(unittest.TestCase):
         self.assertEqual(report["known_gap_count"], 1)
         self.assertEqual(checkpoint["objects"][0]["status"], "ABSENT_CONFIRMED")
         self.assertEqual(checkpoint["objects"][0]["gap"]["date"], "2023-01-01")
+        self.assertIn("key", checkpoint["objects"][0])
+        self.assertNotIn("dataset", checkpoint["objects"][0])
+        self.assertNotIn("period_start", checkpoint["objects"][0])
         self.assertEqual(report["data_gate_usdm"]["status"], "DEGRADED")
         self.assertTrue(any(
             item.startswith("classified_archive_or_aggregation_gaps:")

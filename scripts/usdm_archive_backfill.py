@@ -632,11 +632,14 @@ def _compact_boundary(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
 def _compact_object_record(
     spec: fetch.ObjectSpec, record: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Keep only the stable per-object audit fields in checkpoint and manifest."""
+    """Persist only key, status, row count, hashes and gap evidence.
+
+    Symbol, dataset, period, interval and role are already encoded by object_key
+    and the compact plan, so repeating them per object only inflates long runs.
+    """
     compact: dict[str, Any] = {
-        "symbol": spec.symbol, "dataset": spec.dataset, "period": spec.period,
-        "period_start": spec.when.isoformat(), "interval": spec.interval,
-        "role": spec.role, "object_key": spec.key, "status": record.get("status"),
+        "key": spec.key,
+        "status": record.get("status"),
     }
     row_count = record.get(
         "row_count",
@@ -644,22 +647,16 @@ def _compact_object_record(
     )
     if row_count is not None:
         compact["rows"] = int(row_count)
-    for source, target in (
-        ("checksum_expected_sha256", "checksum_expected_sha256"),
-        ("source_zip_sha256", "source_zip_sha256"),
-        ("checksum_verified", "checksum_verified"),
-        ("zip_bytes", "zip_bytes"),
-        ("first_timestamp_ms", "first_timestamp_ms"),
-        ("last_timestamp_ms", "last_timestamp_ms"),
-        ("source_timestamp_unit", "source_timestamp_unit"),
-        ("duplicate_exact_count", "duplicate_exact_count"),
-        ("downloaded_at_utc", "downloaded_at_utc"),
+    for field in (
+        "checksum_expected_sha256", "source_zip_sha256", "checksum_verified",
+        "zip_bytes", "source_timestamp_unit", "duplicate_exact_count",
+        "downloaded_at_utc",
     ):
-        if record.get(source) is not None:
-            compact[target] = record[source]
+        if record.get(field) is not None:
+            compact[field] = record[field]
     if record.get("status") == "ABSENT_CONFIRMED":
         compact["gap"] = {
-            "dataset": spec.dataset, "date": spec.when.isoformat(),
+            "date": spec.when.isoformat(),
             "source": "checksum",
             "reason": record.get("reason", "CHECKSUM_SIDECAR_HTTP_404"),
         }
@@ -1080,12 +1077,14 @@ def _family_coverage(
 
 def _gate_series(
     outputs: Sequence[Mapping[str, Any]], records: Sequence[Mapping[str, Any] | None],
-    gaps: Sequence[Mapping[str, Any]],
+    gaps: Sequence[Mapping[str, Any]], plan: Sequence[fetch.ObjectSpec],
 ) -> list[dict[str, Any]]:
     hashes_by_dataset: dict[str, list[str]] = defaultdict(list)
-    for record in records:
+    for spec, record in zip(plan, records):
         if isinstance(record, Mapping) and record.get("status") == "PRESENT_VERIFIED":
-            hashes_by_dataset[str(record.get("dataset"))].append(str(record.get("source_zip_sha256")))
+            digest = record.get("source_zip_sha256")
+            if digest:
+                hashes_by_dataset[spec.dataset].append(str(digest))
     series = []
     for output in outputs:
         path = str(output["path"])
@@ -1294,22 +1293,22 @@ def run_backfill(
 
     gaps = _finalize_price(store, symbol)
     _finalize_funding(store, symbol)
-    gaps.extend({
-        "symbol": symbol, "dataset": record.get("dataset"),
-        "period_start": record.get("period_start"),
-        "date": (record.get("gap") or {}).get("date"),
-        "object_key": record.get("object_key"),
-        "reason": (record.get("gap") or {}).get("reason"),
-        "status": record.get("status"),
-        "source": "checksum_404", "classified": True,
-    } for record in checkpoint["objects"]
-      if isinstance(record, Mapping) and record.get("status") == "ABSENT_CONFIRMED")
+    for spec, record in zip(plan, checkpoint["objects"]):
+        if isinstance(record, Mapping) and record.get("status") == "ABSENT_CONFIRMED":
+            gap = record.get("gap") or {}
+            gaps.append({
+                "symbol": symbol, "dataset": spec.dataset,
+                "period_start": spec.when.isoformat(), "date": gap.get("date"),
+                "object_key": spec.key, "reason": gap.get("reason"),
+                "status": record.get("status"),
+                "source": "checksum_404", "classified": True,
+            })
 
     arbitration = _arbitrate_sample(store, symbol, sample, plan, checkpoint["objects"])
     outputs = _outputs_manifest(store)
     coverage = _family_coverage(plan, checkpoint["objects"])
     generated = wall_clock().astimezone(timezone.utc).isoformat()
-    series = _gate_series(outputs, checkpoint["objects"], gaps)
+    series = _gate_series(outputs, checkpoint["objects"], gaps, plan)
     source_records = [dict(x) for x in checkpoint["objects"] if isinstance(x, Mapping)]
     anomalies = {
         "flagged_bucket_count": arbitration.get("flagged_bucket_count", 0),
