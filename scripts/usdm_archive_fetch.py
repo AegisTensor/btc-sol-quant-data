@@ -62,6 +62,48 @@ REPORT_FILENAME = "usdm_archive_pilot_report.json"
 MANIFEST_FILENAME = "usdm_archive_manifest.json"
 PRICE_FAMILIES = ("klines", "markPriceKlines", "indexPriceKlines", "premiumIndexKlines")
 
+# Earliest USD-M symbol availability dates used to adjudicate pre-listing 404s.
+# Binance notices: BTC 2019-09-09; ETH 2019-11-29; XRP 2020-01-06.
+# Independent USD-M market-history sources identify SOLUSDT from 2020-09-14.
+SYMBOL_CONTRACT_START_INFO = {
+    "BTCUSDT": {
+        "date": date(2019, 9, 9),
+        "source_name": "Binance Blog — Making a Difference in the Derivatives Landscape",
+        "source_url": "https://www.binance.com/en/blog/all/421499824684900979",
+        "source_type": "official_binance",
+        "official": True,
+    },
+    "ETHUSDT": {
+        "date": date(2019, 11, 29),
+        "source_name": "Binance Support — ETH/USDT Perpetual Contract Launch",
+        "source_url": "https://www.binance.com/en/support/announcement/detail/360036964392",
+        "source_type": "official_binance",
+        "official": True,
+    },
+    "XRPUSDT": {
+        "date": date(2020, 1, 6),
+        "source_name": "Binance Support — XRP/USDT Perpetual Contract Launch",
+        "source_url": "https://www.binance.com/en/support/announcement/detail/360038497311",
+        "source_type": "official_binance",
+        "official": True,
+    },
+    "SOLUSDT": {
+        "date": date(2020, 9, 14),
+        "source_name": "Edgetrail — SOLUSDT perpetual history start date",
+        "source_url": "https://edgetrail.app/replay/solusdt/",
+        "source_type": "non_official_market_history",
+        "official": False,
+    },
+}
+ABSENCE_POLICY = (
+    "Every HTTP 404 on a .CHECKSUM sidecar is non-blocking. If the complete "
+    "archive period ends before the informational contract launch date, status "
+    "is ABSENT_CONFIRMED; otherwise it is "
+    "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE. A ZIP HTTP 404 after a successful "
+    "checksum response is ABSENCE_INCONSISTENT and blocks the pilot. Contract "
+    "launch dates are informational only and do not imply dataset availability."
+)
+
 
 class FetchError(RuntimeError):
     """Base class for controlled archive-fetch failures."""
@@ -235,7 +277,7 @@ def build_pilot_plan(
     symbol: str = "BTCUSDT",
     as_of: date | None = None,
 ) -> tuple[ObjectSpec, ...]:
-    """Build the deterministic 16-object BTCUSDT pilot for one closed month."""
+    """Build the deterministic 16-object single-symbol pilot for one closed month."""
     if symbol not in ALLOWED_SYMBOLS:
         raise ValueError(f"unsupported USD-M symbol: {symbol}")
     selected = month or previous_complete_month(as_of)
@@ -261,6 +303,157 @@ def build_pilot_plan(
             ))
     return tuple(plan)
 
+
+
+def _archive_period_end_date(spec: ObjectSpec) -> date:
+    if spec.period == "daily":
+        return spec.when
+    next_month = (
+        date(spec.when.year + 1, 1, 1)
+        if spec.when.month == 12
+        else date(spec.when.year, spec.when.month + 1, 1)
+    )
+    return next_month - timedelta(days=1)
+
+
+def _absence_record(
+    spec: ObjectSpec,
+    *,
+    source: str,
+    checksum_expected_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Classify an archive 404; checksum-sidecar absence never blocks progress."""
+    if source not in {"checksum", "zip"}:
+        raise ValueError("absence source must be checksum or zip")
+    launch_info = SYMBOL_CONTRACT_START_INFO[spec.symbol]
+    launch_date = launch_info["date"]
+    period_end = _archive_period_end_date(spec)
+    predates_launch = period_end < launch_date
+
+    if source == "checksum":
+        status = (
+            "ABSENT_CONFIRMED"
+            if predates_launch
+            else "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE"
+        )
+        reason = (
+            "ARCHIVE_PERIOD_PRECEDES_CONTRACT_LAUNCH"
+            if predates_launch
+            else "CHECKSUM_404_DATASET_NOT_YET_PUBLISHED_OR_UNAVAILABLE"
+        )
+        blocking = False
+    else:
+        # A present checksum sidecar followed by a missing ZIP is inconsistent.
+        status = "ABSENCE_INCONSISTENT"
+        reason = "ZIP_OBJECT_404_WITH_CHECKSUM"
+        blocking = True
+
+    record: dict[str, Any] = {
+        "status": status,
+        "reason": reason,
+        "http_status": 404,
+        "absence_source": source,
+        "absence_expected_by_launch_date": predates_launch,
+        "absence_blocks_pilot": blocking,
+        "contract_launch_date": launch_date.isoformat(),
+        "contract_launch_date_source": launch_info["source_name"],
+        "contract_launch_date_source_url": launch_info["source_url"],
+        "contract_launch_date_source_type": launch_info["source_type"],
+        "contract_launch_date_source_official": launch_info["official"],
+        "archive_period_end_date": period_end.isoformat(),
+        "absence_policy": ABSENCE_POLICY,
+        "symbol": spec.symbol,
+        "dataset": spec.dataset,
+        "interval": spec.interval,
+        "period_start": spec.when.isoformat(),
+        "object_key": spec.key,
+    }
+    if checksum_expected_sha256 is not None:
+        record["checksum_expected_sha256"] = checksum_expected_sha256
+    return record
+
+def _build_symbol_summary(
+    plan: Sequence[ObjectSpec],
+    objects: Sequence[Mapping[str, Any] | None],
+    symbol: str,
+) -> dict[str, Any]:
+    metrics_profiles: list[dict[str, Any]] = []
+    grouped: dict[str, list[dict[str, Any]]] = {
+        family: [] for family in (*PRICE_FAMILIES, "fundingRate", "metrics")
+    }
+    for spec, raw_record in zip(plan, objects):
+        record = raw_record if isinstance(raw_record, Mapping) else {}
+        status = str(record.get("status") or "NOT_ATTEMPTED")
+        item: dict[str, Any] = {
+            "role": spec.role,
+            "period_start": spec.when.isoformat(),
+            "interval": spec.interval,
+            "status": status,
+        }
+        if "absence_expected_by_launch_date" in record:
+            item["absence_expected_by_launch_date"] = record[
+                "absence_expected_by_launch_date"
+            ]
+        grouped[spec.dataset].append(item)
+
+        if spec.dataset == "metrics":
+            metrics_profiles.append({
+                "period_start": spec.when.isoformat(),
+                "status": status,
+                "row_count": record.get(
+                    "column_profile_row_count", record.get("row_count")
+                ),
+                "column_fill_counts": record.get("column_fill_counts", {}),
+                "column_status": record.get("column_status", {}),
+                "column_availability": record.get("column_availability", {}),
+            })
+
+    families: dict[str, Any] = {}
+    absence_statuses = {
+        "ABSENT_CONFIRMED",
+        "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE",
+    }
+    for family, items in grouped.items():
+        counts: dict[str, int] = {}
+        for item in items:
+            counts[item["status"]] = counts.get(item["status"], 0) + 1
+        verified = counts.get("VERIFIED", 0)
+        absent = sum(counts.get(status, 0) for status in absence_statuses)
+        if items and verified == len(items):
+            availability = "PRESENT"
+        elif verified and absent:
+            availability = "PARTIAL"
+        elif items and counts.get("ABSENT_CONFIRMED", 0) == len(items):
+            availability = "ABSENT_CONFIRMED"
+        elif items and absent == len(items):
+            availability = "ABSENT_OR_UNAVAILABLE"
+        elif verified:
+            availability = "PARTIAL"
+        elif items:
+            availability = "UNRESOLVED"
+        else:
+            availability = "NO_OBJECTS_PLANNED"
+        families[family] = {
+            "availability": availability,
+            "exists": verified > 0,
+            "planned_objects": len(items),
+            "verified_objects": verified,
+            "absent_objects": absent,
+            "status_counts": counts,
+            "objects": items,
+        }
+
+    launch_info = SYMBOL_CONTRACT_START_INFO[symbol]
+    return {
+        "symbol": symbol,
+        "contract_launch_date": launch_info["date"].isoformat(),
+        "contract_launch_date_source": launch_info["source_name"],
+        "contract_launch_date_source_url": launch_info["source_url"],
+        "contract_launch_date_source_type": launch_info["source_type"],
+        "contract_launch_date_source_official": launch_info["official"],
+        "metrics_column_profiles": metrics_profiles,
+        "families": families,
+    }
 
 def pilot_budget_estimate(
     plan: Sequence[ObjectSpec],
@@ -553,14 +746,22 @@ def _json_default(value: Any) -> Any:
     raise TypeError(f"not JSON serializable: {type(value).__name__}")
 
 
-def _plan_identity(plan: Sequence[ObjectSpec]) -> str:
-    canonical = json.dumps([item.as_json() for item in plan], sort_keys=True, separators=(",", ":"))
+def _plan_identity(
+    plan: Sequence[ObjectSpec],
+    symbol: str | None = None,
+) -> str:
+    selected_symbol = symbol or (plan[0].symbol if plan else None)
+    canonical = json.dumps({
+        "symbol": selected_symbol,
+        "plan": [item.as_json() for item in plan],
+    }, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _new_checkpoint(plan: Sequence[ObjectSpec], plan_id: str) -> dict[str, Any]:
     return {
-        "schema_version": 1,
+        "schema_version": 2,
+        "symbol": plan[0].symbol,
         "plan_id_sha256": plan_id,
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "updated_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -938,16 +1139,7 @@ def _fetch_one(
     except PayloadTooLarge as exc:
         raise _object_failure(spec, store, exc, limits) from exc
     if checksum_response.status == 404:
-        return ({
-            "status": "ABSENT_CONFIRMED",
-            "reason": "CHECKSUM_SIDECAR_404",
-            "http_status": 404,
-            "symbol": spec.symbol,
-            "dataset": spec.dataset,
-            "interval": spec.interval,
-            "period_start": spec.when.isoformat(),
-            "object_key": spec.key,
-        }, None)
+        return _absence_record(spec, source="checksum"), None
     if checksum_response.status == 429 or 500 <= checksum_response.status <= 599:
         raise RetryableStop(f"checksum GET returned HTTP {checksum_response.status}")
     if checksum_response.status in (403, 451):
@@ -968,17 +1160,11 @@ def _fetch_one(
             spec, store, exc, limits, zip_payload=exc.payload, partial=True
         ) from exc
     if zip_response.status == 404:
-        return ({
-            "status": "ABSENT_CONFIRMED",
-            "reason": "ZIP_OBJECT_404",
-            "http_status": 404,
-            "symbol": spec.symbol,
-            "dataset": spec.dataset,
-            "interval": spec.interval,
-            "period_start": spec.when.isoformat(),
-            "object_key": spec.key,
-            "checksum_expected_sha256": expected,
-        }, None)
+        return _absence_record(
+            spec,
+            source="zip",
+            checksum_expected_sha256=expected,
+        ), None
     if zip_response.status == 429 or 500 <= zip_response.status <= 599:
         raise RetryableStop(f"ZIP GET returned HTTP {zip_response.status}")
     if zip_response.status in (403, 451):
@@ -1311,30 +1497,52 @@ def _build_aggregation_report(
         parsed_by_key.get(klines_spec.key) if klines_spec is not None else None
     )
     anomalies_by_interval: dict[str, set[int]] = {"4h": set(), "1d": set()}
+    intervals = (("4h", 4 * 3_600_000), ("1d", 24 * 3_600_000))
+
+    def missing_source_reports(dataset: str, reason: str) -> None:
+        for interval, _ in intervals:
+            reports.append({
+                "dataset": dataset,
+                "interval": interval,
+                "status": "MISSING_SOURCE",
+                "reason": reason,
+            })
+
+    def missing_direct_report(dataset: str, interval: str, reason: str) -> None:
+        reports.append({
+            "dataset": dataset,
+            "interval": interval,
+            "status": "MISSING_DIRECT_SAMPLE",
+            "reason": reason,
+        })
 
     # Klines, mark and index are adjudicated first. The full derived klines OHLC
     # for the same bucket is the reference for both mark and index.
     for dataset in ("klines", "markPriceKlines", "indexPriceKlines"):
         source_spec = source_specs.get(dataset)
         if source_spec is None:
+            missing_source_reports(dataset, "PRIMARY_1H_SOURCE_NOT_IN_PLAN")
             continue
         source = parsed_by_key.get(source_spec.key)
         if source is None:
-            reports.append({"dataset": dataset, "status": "MISSING_PRIMARY_1H"})
+            missing_source_reports(dataset, "PRIMARY_1H_ARCHIVE_ABSENT_OR_UNAVAILABLE")
             continue
-        for interval, milliseconds in (("4h", 4 * 3_600_000), ("1d", 24 * 3_600_000)):
+        if dataset in {"markPriceKlines", "indexPriceKlines"} and klines_source is None:
+            missing_source_reports(dataset, "CONTRACT_KLINES_REFERENCE_UNAVAILABLE")
+            continue
+
+        for interval, milliseconds in intervals:
             direct_spec = next((
                 item for item in plan
                 if item.dataset == dataset and item.interval == interval
                 and item.role == f"direct_validation_{interval}"
             ), None)
             if direct_spec is None:
+                missing_direct_report(dataset, interval, "DIRECT_VALIDATION_OBJECT_NOT_IN_PLAN")
                 continue
             direct = parsed_by_key.get(direct_spec.key)
             if direct is None:
-                reports.append({
-                    "dataset": dataset, "interval": interval, "status": "MISSING_DIRECT_SAMPLE"
-                })
+                missing_direct_report(dataset, interval, "DIRECT_VALIDATION_ARCHIVE_ABSENT_OR_UNAVAILABLE")
                 continue
             reference_rows = (
                 klines_source.rows
@@ -1364,24 +1572,25 @@ def _build_aggregation_report(
     # anomaly may flag it; other disagreements are explicitly unarbitrated.
     dataset = "premiumIndexKlines"
     source_spec = source_specs.get(dataset)
-    if source_spec is not None:
+    if source_spec is None:
+        missing_source_reports(dataset, "PRIMARY_1H_SOURCE_NOT_IN_PLAN")
+    else:
         source = parsed_by_key.get(source_spec.key)
         if source is None:
-            reports.append({"dataset": dataset, "status": "MISSING_PRIMARY_1H"})
+            missing_source_reports(dataset, "PRIMARY_1H_ARCHIVE_ABSENT_OR_UNAVAILABLE")
         else:
-            for interval, milliseconds in (("4h", 4 * 3_600_000), ("1d", 24 * 3_600_000)):
+            for interval, milliseconds in intervals:
                 direct_spec = next((
                     item for item in plan
                     if item.dataset == dataset and item.interval == interval
                     and item.role == f"direct_validation_{interval}"
                 ), None)
                 if direct_spec is None:
+                    missing_direct_report(dataset, interval, "DIRECT_VALIDATION_OBJECT_NOT_IN_PLAN")
                     continue
                 direct = parsed_by_key.get(direct_spec.key)
                 if direct is None:
-                    reports.append({
-                        "dataset": dataset, "interval": interval, "status": "MISSING_DIRECT_SAMPLE"
-                    })
+                    missing_direct_report(dataset, interval, "DIRECT_VALIDATION_ARCHIVE_ABSENT_OR_UNAVAILABLE")
                     continue
                 reports.append(_compare_derived(
                     source.rows,
@@ -1393,6 +1602,32 @@ def _build_aggregation_report(
                     archive_anomaly_buckets=anomalies_by_interval[interval],
                 ))
     return reports
+
+def _build_absences_by_symbol_and_dataset(
+    objects: Sequence[Mapping[str, Any] | None],
+) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    absences: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    absence_statuses = {
+        "ABSENT_CONFIRMED",
+        "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE",
+        "ABSENCE_INCONSISTENT",
+    }
+    for record in objects:
+        if not isinstance(record, Mapping) or record.get("status") not in absence_statuses:
+            continue
+        symbol = str(record.get("symbol") or "UNKNOWN")
+        dataset = str(record.get("dataset") or "UNKNOWN")
+        absences.setdefault(symbol, {}).setdefault(dataset, []).append({
+            key: record.get(key)
+            for key in (
+                "status", "reason", "period_start", "archive_period_end_date",
+                "contract_launch_date", "contract_launch_date_source",
+                "contract_launch_date_source_url", "contract_launch_date_source_type",
+                "contract_launch_date_source_official", "absence_source",
+                "absence_expected_by_launch_date", "absence_blocks_pilot", "object_key",
+            )
+        })
+    return absences
 
 
 def _build_metrics_manifest(
@@ -1466,23 +1701,33 @@ def run_pilot(
     wall_clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
 ) -> dict[str, Any]:
     """Run or resume a bounded pilot using an injected or stdlib transport."""
+    if symbol not in ALLOWED_SYMBOLS:
+        raise ValueError(f"unsupported USD-M symbol: {symbol}")
     effective_limits = limits or FetchLimits()
     effective_plan = tuple(plan) if plan is not None else build_pilot_plan(month, symbol=symbol)
     if not effective_plan:
         raise PlanError("pilot plan is empty")
+    plan_symbols = {item.symbol for item in effective_plan}
+    if plan_symbols != {symbol}:
+        raise PlanError(
+            f"pilot plan symbol {sorted(plan_symbols)} does not match selected symbol {symbol}"
+        )
     for item in effective_plan:
-        if item.symbol not in ALLOWED_SYMBOLS:
-            raise SecurityError(f"unsupported symbol in plan: {item.symbol}")
         if not is_allowed_archive_url(item.url) or not is_allowed_archive_url(item.checksum_url):
             raise SecurityError("pilot plan generated a non-official URL")
     estimate = pilot_budget_estimate(effective_plan, effective_limits)
 
-    store = OutputStore(output_dir)
-    plan_id = _plan_identity(effective_plan)
+    # Cache and checkpoint state are isolated in a symbol-named subdirectory.
+    store = OutputStore(Path(output_dir) / symbol)
+    plan_id = _plan_identity(effective_plan, symbol)
     if store.checkpoint_path.exists():
         checkpoint = store.read_json(CHECKPOINT_FILENAME)
-        if checkpoint.get("schema_version") != 1 or checkpoint.get("plan_id_sha256") != plan_id:
-            raise PlanError("checkpoint schema or pilot plan does not match this run")
+        if (
+            checkpoint.get("schema_version") != 2
+            or checkpoint.get("symbol") != symbol
+            or checkpoint.get("plan_id_sha256") != plan_id
+        ):
+            raise PlanError("checkpoint schema, symbol or pilot plan does not match this run")
         cursor = checkpoint.get("cursor")
         objects = checkpoint.get("objects")
         if not isinstance(cursor, int) or not 0 <= cursor <= len(effective_plan):
@@ -1500,7 +1745,9 @@ def run_pilot(
     for index in range(cursor):
         record = objects[index]
         if not isinstance(record, Mapping) or record.get("status") not in {
-            "VERIFIED", "ABSENT_CONFIRMED"
+            "VERIFIED",
+            "ABSENT_CONFIRMED",
+            "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE",
         }:
             raise PlanError(f"checkpoint cursor advanced past unfinished object {index}")
         if record.get("status") == "VERIFIED":
@@ -1620,8 +1867,17 @@ def run_pilot(
                 assert parsed is not None
                 parsed_by_key[spec.key] = parsed
                 record["archive_path"] = record.get("archive_path")
-            # A 404 is a verified absence result, not a gap silently converted to zero.
-            if record.get("status") not in {"VERIFIED", "ABSENT_CONFIRMED"}:
+            # Only pre-availability checksum 404s are non-blocking confirmed absences.
+            if record.get("status") == "ABSENCE_INCONSISTENT":
+                raise HostStop(
+                    f"archive absence is inconsistent at {spec.key}: "
+                    f"{record.get('reason')}"
+                )
+            if record.get("status") not in {
+                "VERIFIED",
+                "ABSENT_CONFIRMED",
+                "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE",
+            }:
                 raise HostStop(f"unexpected object status: {record.get('status')}")
 
             cursor += 1
@@ -1667,6 +1923,17 @@ def run_pilot(
                 "object_key": effective_plan[cursor].key,
             }
 
+    if state == "COMPLETE" and any(
+        isinstance(item, Mapping)
+        and item.get("status") in {
+            "ABSENT_CONFIRMED",
+            "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE",
+        }
+        for item in objects
+    ):
+        state = "COMPLETE_WITH_ABSENCES"
+
+    checkpoint["symbol"] = symbol
     checkpoint["cursor"] = cursor
     checkpoint["objects"] = objects
     checkpoint["status"] = state
@@ -1709,7 +1976,28 @@ def run_pilot(
         "pilot_month": next(
             (item.when.strftime("%Y-%m") for item in effective_plan), None
         ),
-        "symbol": effective_plan[0].symbol,
+        "symbol": symbol,
+        "output_directory": str(store.root),
+        "symbol_summary_by_symbol": {
+            symbol: _build_symbol_summary(effective_plan, objects, symbol)
+        },
+        "absence_policy": {
+            "rule": ABSENCE_POLICY,
+            "checksum_404_blocks_pilot": False,
+            "zip_404_with_valid_checksum_blocks_pilot": True,
+        },
+        "contract_launch_dates": {
+            key: {
+                "date": info["date"].isoformat(),
+                "source_name": info["source_name"],
+                "source_url": info["source_url"],
+                "source_type": info["source_type"],
+                "official": info["official"],
+                "informational_only": True,
+            }
+            for key, info in sorted(SYMBOL_CONTRACT_START_INFO.items())
+        },
+        "absences_by_symbol_and_dataset": _build_absences_by_symbol_and_dataset(objects),
         "budget_estimate": estimate,
         "requests_used": budget.request_count,
         "cursor": cursor,
@@ -1741,9 +2029,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run the offline-designed USD-M Binance Public Data pilot (no order/trading APIs)."
     )
-    parser.add_argument("--pilot", action="store_true", help="run/resume the BTCUSDT pilot")
+    parser.add_argument("--pilot", action="store_true", help="run/resume a single-symbol USD-M pilot")
+    parser.add_argument(
+        "--symbol", default="BTCUSDT", choices=sorted(ALLOWED_SYMBOLS),
+        help="USD-M symbol to scan (default: BTCUSDT)",
+    )
     parser.add_argument("--month", type=_parse_month, help="closed UTC month in YYYY-MM (default: previous month)")
-    parser.add_argument("--output-dir", required=True, help="all ZIP caches, report and checkpoint stay here")
+    parser.add_argument(
+        "--output-dir", required=True,
+        help="base directory; the pilot writes to a symbol-specific subdirectory",
+    )
     parser.add_argument("--max-requests", type=int, default=MAX_REQUESTS_HARD_CAP)
     parser.add_argument("--deadline-seconds", type=float, default=MAX_DEADLINE_HARD_CAP_SECONDS)
     parser.add_argument("--timeout-seconds", type=float, default=MAX_TIMEOUT_HARD_CAP_SECONDS)
@@ -1771,11 +2066,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         report = run_pilot(
             args.output_dir,
             month=args.month,
+            symbol=args.symbol,
             limits=limits,
         )
     except (ValueError, FetchError) as exc:
         parser.exit(2, f"error: {exc}\n")
     print(json.dumps({
+        "symbol": report["symbol"],
+        "output_directory": report["output_directory"],
         "status": report["status"],
         "cursor": report["cursor"],
         "requests_used": report["requests_used"],
@@ -1783,7 +2081,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "checkpoint": report["output_checkpoint"],
         "aggregation_validation": report["aggregation_validation"],
     }, indent=2))
-    return 0 if report["status"] == "COMPLETE" else 2
+    return 0 if report["status"] in {"COMPLETE", "COMPLETE_WITH_ABSENCES"} else 2
 
 
 if __name__ == "__main__":

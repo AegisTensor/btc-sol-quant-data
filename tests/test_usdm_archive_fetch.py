@@ -11,6 +11,7 @@ import unittest
 import urllib.request
 import zipfile
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -116,6 +117,83 @@ def limits(**overrides):
     return fetch.FetchLimits(**values)
 
 
+
+PILOT_ETH_MONTH = date(2021, 9, 1)
+
+
+def _price_hourly_records(start_ms):
+    records = []
+    for hour in range(24):
+        open_price = 100 + hour
+        records.append({
+            "open_time": start_ms + hour * 3_600_000,
+            "open": str(open_price),
+            "high": str(open_price + 2),
+            "low": str(open_price - 1),
+            "close": str(open_price + 1),
+            "volume": "1",
+            "close_time": start_ms + (hour + 1) * 3_600_000 - 1,
+            "quote_asset_volume": "10",
+            "number_of_trades": "2",
+            "taker_buy_base_asset_volume": "0.5",
+            "taker_buy_quote_asset_volume": "5",
+            "ignore": "0",
+        })
+    return records
+
+
+def _aggregate_price_records(hourly, interval_hours):
+    aggregated = []
+    for offset in range(0, len(hourly), interval_hours):
+        group = hourly[offset:offset + interval_hours]
+        if len(group) != interval_hours:
+            continue
+        aggregated.append({
+            "open_time": group[0]["open_time"],
+            "open": group[0]["open"],
+            "high": str(max(Decimal(row["high"]) for row in group)),
+            "low": str(min(Decimal(row["low"]) for row in group)),
+            "close": group[-1]["close"],
+            "volume": str(sum(Decimal(row["volume"]) for row in group)),
+            "close_time": group[-1]["close_time"],
+            "quote_asset_volume": str(sum(Decimal(row["quote_asset_volume"]) for row in group)),
+            "number_of_trades": str(sum(int(row["number_of_trades"]) for row in group)),
+            "taker_buy_base_asset_volume": str(sum(Decimal(row["taker_buy_base_asset_volume"]) for row in group)),
+            "taker_buy_quote_asset_volume": str(sum(Decimal(row["taker_buy_quote_asset_volume"]) for row in group)),
+            "ignore": "0",
+        })
+    return aggregated
+
+
+def _price_records_csv(records):
+    fields = (
+        "open_time", "open", "high", "low", "close", "volume", "close_time",
+        "quote_asset_volume", "number_of_trades", "taker_buy_base_asset_volume",
+        "taker_buy_quote_asset_volume", "ignore",
+    )
+    return "\n".join(",".join(str(row[field]) for field in fields) for row in records) + "\n"
+
+
+def _csv_for_eth_pilot_object(spec, start_ms):
+    if spec.dataset in fetch.PRICE_FAMILIES:
+        hourly = _price_hourly_records(start_ms)
+        if spec.interval == "1h":
+            records = hourly
+        elif spec.interval == "4h":
+            records = _aggregate_price_records(hourly, 4)
+        elif spec.interval == "1d":
+            records = _aggregate_price_records(hourly, 24)
+        else:
+            raise AssertionError(f"unexpected price interval: {spec.interval}")
+        return _price_records_csv(records)
+    if spec.dataset == "fundingRate":
+        return (
+            "calc_time,funding_interval_hours,last_funding_rate\n"
+            f"{start_ms},8,0.00010000\n"
+        )
+    raise AssertionError(f"unexpected non-missing fixture dataset: {spec.dataset}")
+
+
 class PilotPlanningTests(unittest.TestCase):
     def test_pilot_has_five_source_series_three_metrics_days_and_eight_direct_samples(self):
         plan = fetch.build_pilot_plan(PILOT_MONTH, as_of=date(2026, 12, 18))
@@ -173,6 +251,53 @@ class PilotPlanningTests(unittest.TestCase):
             fetch.build_pilot_plan(date(2026, 12, 1), as_of=date(2026, 12, 18))
         with self.assertRaises(ValueError):
             fetch.build_pilot_plan(PILOT_MONTH, symbol="DAMDUSDT", as_of=date(2026, 12, 18))
+
+    def test_unapproved_symbol_is_rejected_before_any_transport_request(self):
+        transport = FakeTransport({})
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "unsupported USD-M symbol"):
+                fetch.run_pilot(
+                    temp, symbol="DAMDUSDT", transport=transport,
+                    month=PILOT_MONTH, limits=limits(max_requests=300),
+                )
+            self.assertEqual(transport.calls, [])
+            self.assertFalse((Path(temp) / "DAMDUSDT").exists())
+
+    def test_cli_rejects_unapproved_symbol_during_argument_parsing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            with self.assertRaises(SystemExit) as raised:
+                fetch.main([
+                    "--pilot", "--symbol", "DAMDUSDT",
+                    "--output-dir", str(output),
+                ])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertFalse(output.exists())
+
+    def test_checkpoint_copied_from_another_symbol_is_rejected(self):
+        btc_plan = fetch.build_pilot_plan(
+            PILOT_MONTH, symbol="BTCUSDT", as_of=date(2026, 12, 18)
+        )
+        eth_plan = fetch.build_pilot_plan(
+            PILOT_MONTH, symbol="ETHUSDT", as_of=date(2026, 12, 18)
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            # Simulate a BTC checkpoint copied into ETH's symbol-scoped directory.
+            store = fetch.OutputStore(Path(temp) / "ETHUSDT")
+            store.write_json(fetch.CHECKPOINT_FILENAME, {
+                "schema_version": 2,
+                "symbol": "BTCUSDT",
+                "plan_id_sha256": fetch._plan_identity(btc_plan, "BTCUSDT"),
+                "cursor": 0,
+                "objects": [None for _ in btc_plan],
+            })
+            transport = FakeTransport({})
+            with self.assertRaisesRegex(fetch.PlanError, "symbol or pilot plan"):
+                fetch.run_pilot(
+                    temp, symbol="ETHUSDT", transport=transport, plan=eth_plan,
+                    limits=limits(max_requests=300),
+                )
+            self.assertEqual(transport.calls, [])
 
 
 class TransportSecurityTests(unittest.TestCase):
@@ -277,16 +402,17 @@ class ArchiveObjectTests(unittest.TestCase):
                 sleeper=clock.sleep,
                 wall_clock=wall_time or (lambda: datetime(2026, 12, 18, tzinfo=timezone.utc)),
             )
+            symbol_output = Path(temp) / spec.symbol
             checkpoint = json.loads(
-                (Path(temp) / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+                (symbol_output / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
             )
-            return report, checkpoint, fake.calls, Path(temp)
+            return report, checkpoint, fake.calls, symbol_output
 
     def test_verified_archive_is_cached_and_checkpoint_cursor_advances(self):
         spec = one_spec("klines")
         fake = FakeTransport(routes_for(spec))
         with tempfile.TemporaryDirectory() as temp:
-            output = Path(temp)
+            output = Path(temp) / "BTCUSDT"
             report = fetch.run_pilot(
                 temp,
                 transport=fake,
@@ -300,28 +426,97 @@ class ArchiveObjectTests(unittest.TestCase):
             self.assertEqual(report["status"], "COMPLETE")
             self.assertEqual(report["objects"][0]["status"], "VERIFIED")
             self.assertEqual(checkpoint["cursor"], 1)
+            self.assertEqual(checkpoint["schema_version"], 2)
+            self.assertEqual(checkpoint["symbol"], "BTCUSDT")
+            self.assertEqual(output.name, "BTCUSDT")
+            self.assertEqual(report["output_directory"], str(output.resolve()))
             self.assertEqual(len(fake.calls), 2)
             archive_path = output / report["objects"][0]["archive_path"]
             self.assertTrue(archive_path.is_file())
             self.assertTrue((output / fetch.REPORT_FILENAME).is_file())
             self.assertTrue(str(archive_path.resolve()).startswith(str(output.resolve())))
 
-    def test_404_checksum_is_recorded_as_confirmed_absence(self):
-        spec = one_spec()
+    def test_prelaunch_checksum_404_is_confirmed_and_does_not_stop(self):
+        spec = fetch.ObjectSpec(
+            "SOLUSDT", "klines", "monthly", date(2020, 8, 1), "1h", "primary_1h"
+        )
         transport = FakeTransport({
             spec.checksum_url: fetch.HTTPResponse(404, {}, b""),
         })
         with tempfile.TemporaryDirectory() as temp:
             report = fetch.run_pilot(
-                temp, transport=transport, plan=(spec,), limits=limits(max_requests=12),
+                temp, symbol="SOLUSDT", transport=transport, plan=(spec,),
+                limits=limits(max_requests=12),
                 wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
             )
-        self.assertEqual(report["status"], "COMPLETE")
-        self.assertEqual(report["objects"][0]["status"], "ABSENT_CONFIRMED")
+            checkpoint = json.loads(
+                (Path(temp) / "SOLUSDT" / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+            )
+        record = report["objects"][0]
+        self.assertEqual(report["status"], "COMPLETE_WITH_ABSENCES")
+        self.assertEqual(record["status"], "ABSENT_CONFIRMED")
+        self.assertTrue(record["absence_expected_by_launch_date"])
+        self.assertFalse(record["absence_blocks_pilot"])
+        self.assertEqual(record["contract_launch_date"], "2020-09-14")
+        self.assertEqual(record["contract_launch_date_source_type"], "non_official_market_history")
+        self.assertFalse(record["contract_launch_date_source_official"])
+        self.assertEqual(record["archive_period_end_date"], "2020-08-31")
         self.assertEqual(report["cursor"], 1)
+        self.assertEqual(checkpoint["symbol"], "SOLUSDT")
         self.assertEqual(len(transport.calls), 1)
 
-    def test_404_zip_is_recorded_as_confirmed_absence(self):
+    def test_postlaunch_metrics_checksum_404_does_not_stop_and_is_grouped_in_report(self):
+        spec = fetch.ObjectSpec(
+            "ETHUSDT", "metrics", "daily", date(2021, 9, 27), None, "metrics_5m"
+        )
+        transport = FakeTransport({
+            spec.checksum_url: fetch.HTTPResponse(404, {}, b""),
+        })
+        with tempfile.TemporaryDirectory() as temp:
+            report = fetch.run_pilot(
+                temp, symbol="ETHUSDT", transport=transport, plan=(spec,),
+                limits=limits(max_requests=12),
+                wall_clock=lambda: datetime(2021, 10, 1, tzinfo=timezone.utc),
+            )
+        record = report["objects"][0]
+        self.assertEqual(report["status"], "COMPLETE_WITH_ABSENCES")
+        self.assertEqual(record["status"], "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE")
+        self.assertEqual(record["reason"], "CHECKSUM_404_DATASET_NOT_YET_PUBLISHED_OR_UNAVAILABLE")
+        self.assertFalse(record["absence_blocks_pilot"])
+        self.assertEqual(record["contract_launch_date"], "2019-11-29")
+        grouped = report["absences_by_symbol_and_dataset"]["ETHUSDT"]["metrics"]
+        self.assertEqual(len(grouped), 1)
+        self.assertEqual(grouped[0]["period_start"], "2021-09-27")
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_resume_accepts_nonblocking_postlaunch_checksum_absence(self):
+        spec = fetch.ObjectSpec(
+            "ETHUSDT", "metrics", "daily", date(2021, 9, 27), None, "metrics_5m"
+        )
+        now = lambda: datetime(2021, 10, 1, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as temp:
+            first_transport = FakeTransport({
+                spec.checksum_url: fetch.HTTPResponse(404, {}, b""),
+            })
+            first = fetch.run_pilot(
+                temp, symbol="ETHUSDT", transport=first_transport, plan=(spec,),
+                limits=limits(max_requests=12), wall_clock=now,
+            )
+            self.assertEqual(first["status"], "COMPLETE_WITH_ABSENCES")
+            second_transport = FakeTransport({})
+            resumed = fetch.run_pilot(
+                temp, symbol="ETHUSDT", transport=second_transport, plan=(spec,),
+                limits=limits(max_requests=12), wall_clock=now,
+            )
+        self.assertEqual(resumed["status"], "COMPLETE_WITH_ABSENCES")
+        self.assertEqual(resumed["cursor"], 1)
+        self.assertEqual(
+            resumed["objects"][0]["status"],
+            "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE",
+        )
+        self.assertEqual(second_transport.calls, [])
+
+    def test_zip_404_after_successful_checksum_is_inconsistent_and_halts(self):
         spec = one_spec()
         routes = routes_for(spec)
         routes[spec.url] = fetch.HTTPResponse(404, {}, b"")
@@ -331,9 +526,79 @@ class ArchiveObjectTests(unittest.TestCase):
                 temp, transport=transport, plan=(spec,), limits=limits(max_requests=12),
                 wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
             )
-        self.assertEqual(report["objects"][0]["status"], "ABSENT_CONFIRMED")
-        self.assertEqual(report["cursor"], 1)
+        record = report["objects"][0]
+        self.assertEqual(report["status"], "HALTED")
+        self.assertEqual(record["status"], "ABSENCE_INCONSISTENT")
+        self.assertEqual(record["absence_source"], "zip")
+        self.assertTrue(record["absence_blocks_pilot"])
+        self.assertEqual(report["cursor"], 0)
         self.assertEqual(len(transport.calls), 2)
+
+    def test_eth_metrics_404_completes_with_absences_and_runs_4h_1d_validation(self):
+        start_ms = int(datetime(2021, 9, 27, tzinfo=timezone.utc).timestamp() * 1000)
+        base_plan = fetch.build_pilot_plan(
+            PILOT_ETH_MONTH, symbol="ETHUSDT", as_of=date(2021, 10, 1)
+        )
+        metrics_index = 0
+        adjusted_plan = []
+        for spec in base_plan:
+            if spec.dataset == "metrics":
+                adjusted_plan.append(fetch.ObjectSpec(
+                    spec.symbol, spec.dataset, spec.period,
+                    date(2021, 9, 27 + metrics_index), spec.interval, spec.role,
+                ))
+                metrics_index += 1
+            else:
+                adjusted_plan.append(spec)
+        plan = tuple(adjusted_plan)
+
+        routes = {}
+        for spec in plan:
+            if spec.dataset == "metrics":
+                routes[spec.checksum_url] = fetch.HTTPResponse(404, {}, b"")
+            else:
+                routes.update(routes_for(
+                    spec,
+                    csv_text=_csv_for_eth_pilot_object(spec, start_ms),
+                ))
+        transport = FakeTransport(routes)
+        fake_clock = FakeClock()
+        with tempfile.TemporaryDirectory() as temp:
+            report = fetch.run_pilot(
+                temp, symbol="ETHUSDT", transport=transport, plan=plan,
+                limits=limits(max_requests=300),
+                monotonic_clock=fake_clock,
+                sleeper=fake_clock.sleep,
+                wall_clock=lambda: datetime(2021, 10, 1, tzinfo=timezone.utc),
+            )
+
+        self.assertEqual(report["status"], "COMPLETE_WITH_ABSENCES")
+        self.assertEqual(report["cursor"], len(plan))
+        metric_objects = [
+            item for item in report["objects"] if item["dataset"] == "metrics"
+        ]
+        self.assertEqual(len(metric_objects), 3)
+        self.assertTrue(all(
+            item["status"] == "ABSENT_NOT_YET_PUBLISHED_OR_UNAVAILABLE"
+            for item in metric_objects
+        ))
+        self.assertEqual(
+            report["absences_by_symbol_and_dataset"]["ETHUSDT"]["metrics"][0]["period_start"],
+            "2021-09-27",
+        )
+        validations = report["aggregation_validation"]
+        expected = {
+            (dataset, interval)
+            for dataset in fetch.PRICE_FAMILIES
+            for interval in ("4h", "1d")
+        }
+        observed = {(item["dataset"], item["interval"]) for item in validations}
+        self.assertEqual(observed, expected)
+        self.assertTrue(all(item["status"] == "PASS" for item in validations))
+        self.assertEqual(
+            len([call for call in transport.calls if call["url"].endswith(".CHECKSUM")]),
+            16,
+        )
 
     def test_bad_checksum_stops_with_checksum_mismatch_and_no_cursor_advance(self):
         spec = one_spec()
@@ -476,9 +741,10 @@ class ArchiveObjectTests(unittest.TestCase):
     def test_checkpoint_plan_mismatch_is_rejected(self):
         spec = one_spec()
         with tempfile.TemporaryDirectory() as temp:
-            store = fetch.OutputStore(temp)
+            store = fetch.OutputStore(Path(temp) / "BTCUSDT")
             store.write_json(fetch.CHECKPOINT_FILENAME, {
-                "schema_version": 1,
+                "schema_version": 2,
+                "symbol": "BTCUSDT",
                 "plan_id_sha256": "not-the-plan",
                 "cursor": 0,
                 "objects": [None],
@@ -506,10 +772,11 @@ class ForensicFailureTests(unittest.TestCase):
             limits=configured or limits(max_requests=12),
             wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
         )
+        symbol_output = Path(temp) / spec.symbol
         checkpoint = json.loads(
-            (Path(temp) / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+            (symbol_output / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
         )
-        return temp, report, checkpoint
+        return str(symbol_output), report, checkpoint
 
     def test_schema_mismatch_keeps_zip_and_records_header_columns_rows_and_exact_cause(self):
         spec = one_spec("klines")
@@ -673,6 +940,50 @@ class AggregationArbitrationTests(unittest.TestCase):
                 dataset, tuple(direct_row.keys()), (direct_row,), False, "BTCUSDT",
             )
         return base, tuple(plan), parsed
+
+    def test_missing_primary_1h_sources_are_reported_as_missing_source_not_errors(self):
+        source_spec = fetch.ObjectSpec(
+            "ETHUSDT", "klines", "monthly", PILOT_ETH_MONTH, "1h", "primary_1h"
+        )
+        plan = (source_spec,)
+        report = fetch._build_aggregation_report(plan, {})
+        klines = [item for item in report if item["dataset"] == "klines"]
+        self.assertEqual(
+            {(item["interval"], item["status"]) for item in klines},
+            {("4h", "MISSING_SOURCE"), ("1d", "MISSING_SOURCE")},
+        )
+        self.assertTrue(all(
+            item["reason"] == "PRIMARY_1H_ARCHIVE_ABSENT_OR_UNAVAILABLE"
+            for item in klines
+        ))
+
+    def test_missing_direct_4h_or_1d_archive_is_reported_as_missing_direct_sample(self):
+        source_spec = fetch.ObjectSpec(
+            "ETHUSDT", "klines", "monthly", PILOT_ETH_MONTH, "1h", "primary_1h"
+        )
+        hourly = _price_hourly_records(
+            int(datetime(2021, 9, 27, tzinfo=timezone.utc).timestamp() * 1000)
+        )
+        source = fetch.ParsedCSV(
+            "klines", tuple(hourly[0].keys()), tuple(hourly), False, "ETHUSDT"
+        )
+        plan = (
+            source_spec,
+            fetch.ObjectSpec(
+                "ETHUSDT", "klines", "monthly", PILOT_ETH_MONTH, "4h",
+                "direct_validation_4h"
+            ),
+            fetch.ObjectSpec(
+                "ETHUSDT", "klines", "monthly", PILOT_ETH_MONTH, "1d",
+                "direct_validation_1d"
+            ),
+        )
+        reports = fetch._build_aggregation_report(plan, {source_spec.key: source})
+        klines = [item for item in reports if item["dataset"] == "klines"]
+        self.assertEqual(
+            {(item["interval"], item["status"]) for item in klines},
+            {("4h", "MISSING_DIRECT_SAMPLE"), ("1d", "MISSING_DIRECT_SAMPLE")},
+        )
 
     def test_mark_and_index_direct_anomalies_are_arbitrated_against_contract_klines(self):
         base, plan, parsed = self._fixture(mark_shift=5, index_shift=5, premium_shift=0.01)
@@ -876,7 +1187,7 @@ class MetricsAvailabilityReportTests(unittest.TestCase):
                 wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
             )
             record = report["objects"][0]
-            manifest_path = Path(temp) / fetch.MANIFEST_FILENAME
+            manifest_path = Path(temp) / "BTCUSDT" / fetch.MANIFEST_FILENAME
             self.assertTrue(manifest_path.is_file())
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
@@ -898,6 +1209,21 @@ class MetricsAvailabilityReportTests(unittest.TestCase):
             date(2022, 3, 1).isoformat(),
         )
         self.assertEqual(manifest["series"][0]["row_count"], 288)
+        symbol_summary = report["symbol_summary_by_symbol"]["BTCUSDT"]
+        self.assertEqual(len(symbol_summary["metrics_column_profiles"]), 1)
+        self.assertEqual(
+            symbol_summary["metrics_column_profiles"][0]["column_status"][
+                "count_toptrader_long_short_ratio"
+            ],
+            "EMPTY",
+        )
+        self.assertTrue(symbol_summary["families"]["metrics"]["exists"])
+        self.assertEqual(symbol_summary["contract_launch_date"], "2019-09-09")
+        self.assertTrue(symbol_summary["contract_launch_date_source_official"])
+        self.assertEqual(
+            report["contract_launch_dates"]["SOLUSDT"]["official"], False
+        )
+        self.assertIn("launch dates are informational only", report["absence_policy"]["rule"])
 
 
 class RequestBudgetTests(unittest.TestCase):
@@ -948,7 +1274,7 @@ class RequestBudgetTests(unittest.TestCase):
                 wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
             )
             checkpoint = json.loads(
-                (Path(temp) / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+                (Path(temp) / "BTCUSDT" / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
             )
         self.assertEqual(report["status"], "HALTED")
         self.assertEqual(checkpoint["cursor"], 0)
