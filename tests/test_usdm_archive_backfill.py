@@ -425,7 +425,7 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
             manifest = store.read_json(backfill.MANIFEST_PATH)
             checkpoint = store.read_json(backfill.CHECKPOINT_PATH)
 
-        self.assertTrue(output_path.is_file())
+        self.assertTrue(output_path.is_file(), report["stop_reason"])
         self.assertEqual(len(hourly), 4)
         self.assertIn("sum_open_interest_last", fields)
         self.assertEqual(
@@ -532,7 +532,7 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
                 f"{backfill.ROOT}/premium_index_klines/4h/BTCUSDT.csv"
             )
 
-        self.assertTrue(one_hour_path.is_file())
+        self.assertTrue(one_hour_path.is_file(), result["stop_reason"])
         self.assertFalse(four_hour_path.exists())
         relevant = [item for item in manifest["known_gaps"]
                     if item.get("dataset") == "premiumIndexKlines"]
