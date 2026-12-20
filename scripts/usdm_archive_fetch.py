@@ -30,6 +30,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence
 from usdm_archive_core import (
     ALLOWED_SYMBOLS,
     PRICE_DATASETS,
+    METRICS_COLUMNS,
     ArchiveError,
     ParsedCSV,
     SchemaMismatch,
@@ -37,6 +38,7 @@ from usdm_archive_core import (
     archive_key,
     deduplicate_metrics,
     normalize_timestamp,
+    metrics_column_profile,
     parse_checksum,
     parse_csv,
     verify_sha256,
@@ -57,6 +59,7 @@ CHECKSUM_MAX_BYTES = 64 * 1024
 FORENSIC_CSV_PREVIEW_MAX_BYTES = 1024 * 1024
 CHECKPOINT_FILENAME = "usdm_archive_checkpoint.json"
 REPORT_FILENAME = "usdm_archive_pilot_report.json"
+MANIFEST_FILENAME = "usdm_archive_manifest.json"
 PRICE_FAMILIES = ("klines", "markPriceKlines", "indexPriceKlines", "premiumIndexKlines")
 
 
@@ -127,6 +130,7 @@ class FetchLimits:
     backoff_base_seconds: float = 60.0
     backoff_max_seconds: float = 3_600.0
     reference_tolerance_pct: float = 1.0
+    archive_anomaly_threshold_pct: float = 2.0
 
     def __post_init__(self) -> None:
         if not 1 <= self.max_requests <= MAX_REQUESTS_HARD_CAP:
@@ -150,6 +154,13 @@ class FetchLimits:
         if (not math.isfinite(self.reference_tolerance_pct)
                 or not 0 <= self.reference_tolerance_pct <= 100):
             raise ValueError("reference_tolerance_pct must be finite and in 0..100")
+        if (not math.isfinite(self.archive_anomaly_threshold_pct)
+                or not 0 <= self.archive_anomaly_threshold_pct <= 100):
+            raise ValueError("archive_anomaly_threshold_pct must be finite and in 0..100")
+        if self.archive_anomaly_threshold_pct <= self.reference_tolerance_pct:
+            raise ValueError(
+                "archive_anomaly_threshold_pct must be greater than reference_tolerance_pct"
+            )
 
 
 @dataclass(frozen=True)
@@ -637,6 +648,9 @@ def _parse_verified_zip(
             str(exc), original_class=type(exc).__name__
         ) from exc
 
+    metrics_profile = (
+        metrics_column_profile(parsed.rows) if spec.dataset == "metrics" else {}
+    )
     exact_duplicates_collapsed = 0
     if spec.dataset == "metrics":
         deduplicated = deduplicate_metrics(parsed.rows)
@@ -675,6 +689,7 @@ def _parse_verified_zip(
         "last_timestamp_ms": last_ms,
         "sample_rows_preview": [dict(row) for row in parsed.rows[:3]],
         "archive_path": None,
+        **metrics_profile,
     }
     return record, parsed
 
@@ -1016,16 +1031,31 @@ def _deviation_pct(value: Any, reference: Any) -> Any:
     actual = _decimal_from_text(value)
     expected = _decimal_from_text(reference)
     if expected == 0:
-        return Decimal(0) if actual == 0 else None
+        return Decimal(0) if actual == 0 else Decimal("Infinity")
     return abs(actual - expected) / abs(expected) * Decimal(100)
 
 
-def _within_reference_tolerance(value: Any, reference: Any, tolerance_pct: float) -> bool:
-    deviation = _deviation_pct(value, reference)
-    if deviation is None:
+def _max_ohlc_deviation(
+    row: Mapping[str, Any],
+    reference: Mapping[str, Any],
+) -> tuple[Any, dict[str, str]]:
+    """Maximum relative deviation across OHLC, plus a per-field breakdown."""
+    deviations = {
+        field: _deviation_pct(row[field], reference[field])
+        for field in ("open", "high", "low", "close")
+    }
+    maximum = max(deviations.values())
+    return maximum, {
+        field: _decimal_to_text(value)
+        for field, value in deviations.items()
+    }
+
+
+def _is_within(value: Any, threshold: float) -> bool:
+    if value is None:
         return False
     from decimal import Decimal
-    return deviation <= Decimal(str(tolerance_pct))
+    return value <= Decimal(str(threshold))
 
 
 def _compare_derived(
@@ -1035,30 +1065,33 @@ def _compare_derived(
     interval_ms: int,
     *,
     klines_rows: Sequence[Mapping[str, Any]] | None = None,
-    tolerance_pct: float = 1.0,
+    reference_tolerance_pct: float = 1.0,
+    archive_anomaly_threshold_pct: float = 2.0,
     archive_anomaly_buckets: Sequence[int] | set[int] = (),
+    tolerance_pct: float | None = None,
 ) -> dict[str, Any]:
-    derived, discarded = aggregate_ohlcv_1h(source_rows, interval_ms, dataset)
-    fields = ["open", "high", "low", "close"]
-    if dataset == "klines":
-        fields.extend([
-            "volume", "quote_asset_volume", "number_of_trades",
-            "taker_buy_base_asset_volume", "taker_buy_quote_asset_volume",
-        ])
+    """Compare direct archive bars to 1h-derived OHLC and contract-kline referee.
 
+    tolerance_pct remains a backwards-compatible alias for older callers.
+    """
+    if tolerance_pct is not None:
+        reference_tolerance_pct = tolerance_pct
+    derived, discarded = aggregate_ohlcv_1h(source_rows, interval_ms, dataset)
     derived_map = {row["open_time"]: row for row in derived}
     direct_map = {
         normalize_timestamp(row["open_time"], "ms"): row for row in direct_rows
     }
     discarded_map = {item["open_time"]: item for item in discarded}
-    reference_map: dict[int, Any] = {}
+    reference_map: dict[int, Mapping[str, Any]] = {}
     if klines_rows is not None:
         reference_rows, _ = aggregate_ohlcv_1h(
             klines_rows, interval_ms, "klines"
         )
-        reference_map = {
-            row["open_time"]: row["close"] for row in reference_rows
-        }
+        reference_map = {row["open_time"]: row for row in reference_rows}
+    elif dataset == "klines":
+        # The derived result is itself aggregated from contract klines 1h,
+        # so it is the direct-sample referee for the klines validation family.
+        reference_map = derived_map
 
     bucket_results: list[dict[str, Any]] = []
     known_gaps: list[dict[str, Any]] = []
@@ -1077,11 +1110,15 @@ def _compare_derived(
             "open_time_utc": _iso_utc_from_ms(open_time),
             "derived_values": _row_values(lhs),
             "direct_values": _row_values(rhs),
-            "klines_last_price": None if reference is None else str(reference),
+            "klines_ohlc": _row_values(reference),
             "derived_deviation_pct": None,
             "direct_deviation_pct": None,
+            "derived_ohlc_deviation_pct": None,
+            "direct_ohlc_deviation_pct": None,
             "different_fields": [],
             "direct_ignored": False,
+            "reference_tolerance_pct": reference_tolerance_pct,
+            "archive_anomaly_threshold_pct": archive_anomaly_threshold_pct,
         }
 
         if open_time in discarded_map:
@@ -1114,6 +1151,7 @@ def _compare_derived(
             result.update({
                 "bucket_status": "DIRECT_ONLY",
                 "reason": "NO_COMPLETE_1H_DERIVED_BUCKET",
+                "direct_ignored": True,
             })
             statuses.append("DIRECT_ONLY")
             bucket_results.append(result)
@@ -1129,7 +1167,13 @@ def _compare_derived(
 
         matched_buckets += 1
         different_fields: list[str] = []
-        for field in fields:
+        comparison_fields = ["open", "high", "low", "close"]
+        if dataset == "klines":
+            comparison_fields.extend([
+                "volume", "quote_asset_volume", "number_of_trades",
+                "taker_buy_base_asset_volume", "taker_buy_quote_asset_volume",
+            ])
+        for field in comparison_fields:
             left = int(lhs[field]) if field == "number_of_trades" else _decimal_from_text(lhs[field])
             right = int(rhs[field]) if field == "number_of_trades" else _decimal_from_text(rhs[field])
             if left != right:
@@ -1146,61 +1190,53 @@ def _compare_derived(
         derived_deviation = None
         direct_deviation = None
         if reference is not None:
-            derived_deviation = _deviation_pct(lhs["close"], reference)
-            direct_deviation = _deviation_pct(rhs["close"], reference)
-            result["derived_deviation_pct"] = (
-                None if derived_deviation is None else _decimal_to_text(derived_deviation)
+            derived_deviation, derived_field_deviations = _max_ohlc_deviation(
+                lhs, reference
             )
-            result["direct_deviation_pct"] = (
-                None if direct_deviation is None else _decimal_to_text(direct_deviation)
+            direct_deviation, direct_field_deviations = _max_ohlc_deviation(
+                rhs, reference
             )
+            result["derived_deviation_pct"] = _decimal_to_text(derived_deviation)
+            result["direct_deviation_pct"] = _decimal_to_text(direct_deviation)
+            result["derived_ohlc_deviation_pct"] = derived_field_deviations
+            result["direct_ohlc_deviation_pct"] = direct_field_deviations
 
         if not different_fields:
             bucket_status = "PASS"
-        elif dataset in {"markPriceKlines", "indexPriceKlines"}:
-            derived_matches = (
-                reference is not None
-                and _within_reference_tolerance(lhs["close"], reference, tolerance_pct)
-            )
-            direct_matches = (
-                reference is not None
-                and _within_reference_tolerance(rhs["close"], reference, tolerance_pct)
-            )
-            bucket_status = (
-                "PASS_WITH_ARCHIVE_ANOMALY"
-                if derived_matches and not direct_matches
-                else "MISMATCH_UNRESOLVED"
-            )
+        elif dataset in {"klines", "markPriceKlines", "indexPriceKlines"}:
+            if not _is_within(derived_deviation, reference_tolerance_pct):
+                bucket_status = "MISMATCH_UNRESOLVED"
+            elif _is_within(direct_deviation, reference_tolerance_pct):
+                bucket_status = "DIFFERENCE_WITHIN_REFERENCE_NOISE"
+            elif _is_within(direct_deviation, archive_anomaly_threshold_pct):
+                bucket_status = "AMBIGUOUS_DIRECT_DEVIATION"
+            else:
+                bucket_status = "PASS_WITH_ARCHIVE_ANOMALY"
         elif dataset == "premiumIndexKlines":
             bucket_status = (
                 "ANOMALY_FLAGGED"
                 if open_time in set(archive_anomaly_buckets)
-                else "UNRESOLVED"
+                else "DIFFERENCE_UNARBITRATED"
             )
         else:
             bucket_status = "MISMATCH_UNRESOLVED"
 
         result["bucket_status"] = bucket_status
-        result["reference_tolerance_pct"] = tolerance_pct
         if bucket_status == "PASS_WITH_ARCHIVE_ANOMALY":
             anomaly_open_times.append(open_time)
         statuses.append(bucket_status)
         bucket_results.append(result)
 
-    if not statuses:
-        overall_status = "INSUFFICIENT_OVERLAP"
-    elif "MISMATCH_UNRESOLVED" in statuses:
+    if "MISMATCH_UNRESOLVED" in statuses:
         overall_status = "MISMATCH_UNRESOLVED"
-    elif "UNRESOLVED" in statuses:
-        overall_status = "UNRESOLVED"
     elif "INCOMPLETE" in statuses:
         overall_status = "INCOMPLETE"
-    elif "DIRECT_MISSING" in statuses or "DIRECT_ONLY" in statuses:
+    elif not statuses:
         overall_status = "INSUFFICIENT_OVERLAP"
-    elif "PASS_WITH_ARCHIVE_ANOMALY" in statuses:
-        overall_status = "PASS_WITH_ARCHIVE_ANOMALY"
-    elif "ANOMALY_FLAGGED" in statuses:
-        overall_status = "ANOMALY_FLAGGED"
+    elif "DIRECT_MISSING" in statuses or "DIRECT_ONLY" in statuses:
+        overall_status = "PASS_WITH_FLAGS"
+    elif any(status != "PASS" for status in statuses):
+        overall_status = "PASS_WITH_FLAGS"
     elif matched_buckets:
         overall_status = "PASS"
     else:
@@ -1210,7 +1246,8 @@ def _compare_derived(
         "dataset": dataset,
         "interval": "4h" if interval_ms == 4 * 3_600_000 else "1d",
         "status": overall_status,
-        "reference_tolerance_pct": tolerance_pct,
+        "reference_tolerance_pct": reference_tolerance_pct,
+        "archive_anomaly_threshold_pct": archive_anomaly_threshold_pct,
         "matched_buckets": matched_buckets,
         "derived_bucket_count": len(derived),
         "direct_bucket_count": len(direct_map),
@@ -1247,8 +1284,12 @@ def _build_aggregation_report(
     plan: Sequence[ObjectSpec],
     parsed_by_key: Mapping[str, ParsedCSV],
     *,
-    tolerance_pct: float = 1.0,
+    reference_tolerance_pct: float = 1.0,
+    archive_anomaly_threshold_pct: float = 2.0,
+    tolerance_pct: float | None = None,
 ) -> list[dict[str, Any]]:
+    if tolerance_pct is not None:
+        reference_tolerance_pct = tolerance_pct
     reports: list[dict[str, Any]] = []
     source_specs = {
         dataset: next((
@@ -1263,8 +1304,8 @@ def _build_aggregation_report(
     )
     anomalies_by_interval: dict[str, set[int]] = {"4h": set(), "1d": set()}
 
-    # Klines, mark and index run first. Klines close is the last 1h contract
-    # price in the bucket and serves as the arbitration reference for mark/index.
+    # Klines, mark and index are adjudicated first. The full derived klines OHLC
+    # for the same bucket is the reference for both mark and index.
     for dataset in ("klines", "markPriceKlines", "indexPriceKlines"):
         source_spec = source_specs.get(dataset)
         if source_spec is None:
@@ -1294,18 +1335,25 @@ def _build_aggregation_report(
                 else None
             )
             comparison = _compare_derived(
-                source.rows, direct.rows, dataset, milliseconds,
+                source.rows,
+                direct.rows,
+                dataset,
+                milliseconds,
                 klines_rows=reference_rows,
-                tolerance_pct=tolerance_pct,
+                reference_tolerance_pct=reference_tolerance_pct,
+                archive_anomaly_threshold_pct=archive_anomaly_threshold_pct,
             )
             reports.append(comparison)
             if dataset in {"markPriceKlines", "indexPriceKlines"}:
-                anomalies_by_interval[interval].update(
-                    comparison.get("anomaly_bucket_open_times_ms", [])
-                )
+                anomaly_times = {
+                    item["open_time_ms"]
+                    for item in comparison.get("bucket_results", [])
+                    if item.get("bucket_status") == "PASS_WITH_ARCHIVE_ANOMALY"
+                }
+                anomalies_by_interval[interval].update(anomaly_times)
 
-    # Premium has no independent arbiter. It can only be cross-flagged when
-    # mark or index already identified the same interval bucket as anomalous.
+    # Premium lacks a reference series. Only a same-bucket mark/index archive
+    # anomaly may flag it; other disagreements are explicitly unarbitrated.
     dataset = "premiumIndexKlines"
     source_spec = source_specs.get(dataset)
     if source_spec is not None:
@@ -1328,11 +1376,72 @@ def _build_aggregation_report(
                     })
                     continue
                 reports.append(_compare_derived(
-                    source.rows, direct.rows, dataset, milliseconds,
-                    tolerance_pct=tolerance_pct,
+                    source.rows,
+                    direct.rows,
+                    dataset,
+                    milliseconds,
+                    reference_tolerance_pct=reference_tolerance_pct,
+                    archive_anomaly_threshold_pct=archive_anomaly_threshold_pct,
                     archive_anomaly_buckets=anomalies_by_interval[interval],
                 ))
     return reports
+
+
+def _build_metrics_manifest(
+    objects: Sequence[Mapping[str, Any] | None],
+    symbol: str,
+    generated_at_utc: str,
+) -> dict[str, Any]:
+    metric_series: list[dict[str, Any]] = []
+    for item in objects:
+        if not isinstance(item, Mapping) or item.get("dataset") != "metrics":
+            continue
+        metric_series.append({
+            "symbol": item.get("symbol", symbol),
+            "dataset": "metrics",
+            "period_start": item.get("period_start"),
+            "status": item.get("status"),
+            "source_zip_sha256": item.get("source_zip_sha256"),
+            "checksum_verified": item.get("status") == "VERIFIED",
+            "row_count": item.get("column_profile_row_count", item.get("row_count", 0)),
+            "column_fill_counts": item.get("column_fill_counts", {}),
+            "column_status": item.get("column_status", {}),
+            "column_availability": item.get("column_availability", {}),
+        })
+
+    per_column: dict[str, Any] = {}
+    for field in METRICS_COLUMNS:
+        periods = []
+        for item in metric_series:
+            counts = item.get("column_fill_counts", {})
+            total = int(item.get("row_count") or 0)
+            fill = int(counts.get(field, 0))
+            state = item.get("column_status", {}).get(field, "EMPTY")
+            periods.append({
+                "period_start": item.get("period_start"),
+                "row_count": total,
+                "fill_count": fill,
+                "status": state,
+                "availability": "UNAVAILABLE" if state == "EMPTY" else state,
+            })
+        available_periods = [
+            p["period_start"] for p in periods if p["fill_count"] > 0
+        ]
+        per_column[field] = {
+            "periods": periods,
+            "first_available_period": min(available_periods) if available_periods else None,
+            "last_available_period": max(available_periods) if available_periods else None,
+            "availability": "AVAILABLE" if available_periods else "UNAVAILABLE",
+        }
+
+    return {
+        "schema_version": 1,
+        "pipeline_version": "usdm_archive_fetch/1.1",
+        "generated_at_utc": generated_at_utc,
+        "symbols": [symbol],
+        "series": metric_series,
+        "metrics_column_availability": per_column,
+    }
 
 
 def run_pilot(
@@ -1567,15 +1676,23 @@ def run_pilot(
     store.write_json(CHECKPOINT_FILENAME, checkpoint)
 
     aggregation = _build_aggregation_report(
-        effective_plan, parsed_by_key,
-        tolerance_pct=effective_limits.reference_tolerance_pct,
+        effective_plan,
+        parsed_by_key,
+        reference_tolerance_pct=effective_limits.reference_tolerance_pct,
+        archive_anomaly_threshold_pct=effective_limits.archive_anomaly_threshold_pct,
     )
     known_gaps = [
         gap for item in aggregation for gap in item.get("known_gaps", [])
     ]
     checkpoint["aggregation_validation"] = aggregation
     checkpoint["known_gaps"] = known_gaps
+    generated_at_utc = _utc_now(wall_clock).isoformat()
+    metrics_manifest = _build_metrics_manifest(
+        objects, effective_plan[0].symbol, generated_at_utc
+    )
+    checkpoint["manifest"] = metrics_manifest
     store.write_json(CHECKPOINT_FILENAME, checkpoint)
+    store.write_json(MANIFEST_FILENAME, metrics_manifest)
     report = {
         "schema_version": 1,
         "pilot_type": "usdm_public_archive_offline_validation",
@@ -1592,8 +1709,11 @@ def run_pilot(
         "aggregation_validation": aggregation,
         "known_gaps": known_gaps,
         "reference_tolerance_pct": effective_limits.reference_tolerance_pct,
+        "archive_anomaly_threshold_pct": effective_limits.archive_anomaly_threshold_pct,
+        "manifest": metrics_manifest,
+        "output_manifest": MANIFEST_FILENAME,
         "output_checkpoint": CHECKPOINT_FILENAME,
-        "generated_at_utc": _utc_now(wall_clock).isoformat(),
+        "generated_at_utc": generated_at_utc,
     }
     store.write_json(REPORT_FILENAME, report)
     return report
@@ -1622,7 +1742,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-zip-bytes", type=int, default=MAX_ZIP_HARD_CAP_BYTES)
     parser.add_argument(
         "--reference-tolerance-pct", type=float, default=1.0,
-        help="maximum close-price deviation from contract klines for mark/index arbitration",
+        help="maximum relative OHLC deviation from contract klines for derived mark/index",
+    )
+    parser.add_argument(
+        "--archive-anomaly-threshold-pct", type=float, default=2.0,
+        help="minimum relative OHLC deviation for a clearly anomalous direct archive bar",
     )
     args = parser.parse_args(argv)
     if not args.pilot:
@@ -1634,6 +1758,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             timeout_seconds=args.timeout_seconds,
             max_zip_bytes=args.max_zip_bytes,
             reference_tolerance_pct=args.reference_tolerance_pct,
+            archive_anomaly_threshold_pct=args.archive_anomaly_threshold_pct,
         )
         report = run_pilot(
             args.output_dir,

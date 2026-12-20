@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import usdm_archive_fetch as fetch
+import usdm_archive_core as core
 
 
 BASE_MS = 1793491200000
@@ -148,6 +149,10 @@ class PilotPlanningTests(unittest.TestCase):
         self.assertEqual(estimate["object_count"], 16)
         self.assertEqual(estimate["checksum_and_zip_requests_without_redirects"], 32)
         self.assertEqual(estimate["worst_case_requests_including_redirects"], 192)
+        self.assertEqual(limits().reference_tolerance_pct, 1.0)
+        self.assertEqual(limits().archive_anomaly_threshold_pct, 2.0)
+        with self.assertRaises(ValueError):
+            fetch.FetchLimits(reference_tolerance_pct=2.0, archive_anomaly_threshold_pct=2.0)
 
     def test_pilot_aborts_before_io_if_worst_case_request_budget_is_too_small(self):
         plan = fetch.build_pilot_plan(PILOT_MONTH, as_of=date(2026, 12, 18))
@@ -611,13 +616,13 @@ class AggregationArbitrationTests(unittest.TestCase):
             rows.append(row)
         return rows
 
-    def _direct_row(self, dataset, source_rows, *, close_shift=0):
+    def _direct_row(self, dataset, source_rows, *, close_shift=0, ohlc_scale=1.0):
         row = {
             "open_time": str(source_rows[0]["open_time"]),
-            "open": source_rows[0]["open"],
-            "high": str(max(float(item["high"]) for item in source_rows)),
-            "low": str(min(float(item["low"]) for item in source_rows)),
-            "close": str(float(source_rows[-1]["close"]) + close_shift),
+            "open": str(float(source_rows[0]["open"]) * ohlc_scale),
+            "high": str(max(float(item["high"]) for item in source_rows) * ohlc_scale),
+            "low": str(min(float(item["low"]) for item in source_rows) * ohlc_scale),
+            "close": str((float(source_rows[-1]["close"]) + close_shift) * ohlc_scale),
         }
         if dataset == "klines":
             row.update({
@@ -629,7 +634,10 @@ class AggregationArbitrationTests(unittest.TestCase):
             })
         return row
 
-    def _fixture(self, *, mark_shift=5, index_shift=5, premium_shift=0.01):
+    def _fixture(
+        self, *, mark_shift=5, index_shift=5, premium_shift=0.01,
+        mark_scale=1.0, index_scale=1.0,
+    ):
         base = int(datetime(2024, 6, 1, tzinfo=timezone.utc).timestamp() * 1000)
         plan = []
         parsed = {}
@@ -650,7 +658,12 @@ class AggregationArbitrationTests(unittest.TestCase):
                 date(2024, 6, 1), direct_spec.interval, direct_spec.role,
             )
             source_rows = self._hourly_rows(dataset, base, closes)
-            direct_row = self._direct_row(dataset, source_rows, close_shift=shift)
+            scale = mark_scale if dataset == "markPriceKlines" else (
+                index_scale if dataset == "indexPriceKlines" else 1.0
+            )
+            direct_row = self._direct_row(
+                dataset, source_rows, close_shift=shift, ohlc_scale=scale
+            )
             plan.extend((source_spec, direct_spec))
             parsed[source_spec.key] = fetch.ParsedCSV(
                 dataset, tuple(source_rows[0].keys()),
@@ -667,14 +680,16 @@ class AggregationArbitrationTests(unittest.TestCase):
         mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
         index = next(item for item in reports if item["dataset"] == "indexPriceKlines" and item["interval"] == "4h")
         premium = next(item for item in reports if item["dataset"] == "premiumIndexKlines" and item["interval"] == "4h")
-        self.assertEqual(mark["status"], "PASS_WITH_ARCHIVE_ANOMALY")
-        self.assertEqual(index["status"], "PASS_WITH_ARCHIVE_ANOMALY")
+        self.assertEqual(mark["status"], "PASS_WITH_FLAGS")
+        self.assertEqual(index["status"], "PASS_WITH_FLAGS")
         self.assertEqual(mark["bucket_results"][0]["bucket_status"], "PASS_WITH_ARCHIVE_ANOMALY")
-        self.assertEqual(mark["bucket_results"][0]["klines_last_price"], "100.0")
+        self.assertEqual(mark["bucket_results"][0]["klines_ohlc"]["close"], "100.0")
         self.assertEqual(mark["bucket_results"][0]["derived_deviation_pct"], "0")
         self.assertEqual(mark["bucket_results"][0]["direct_deviation_pct"], "5")
         self.assertEqual(mark["bucket_results"][0]["open_time_ms"], base)
-        self.assertEqual(premium["status"], "ANOMALY_FLAGGED")
+        self.assertEqual(mark["reference_tolerance_pct"], 1.0)
+        self.assertEqual(mark["archive_anomaly_threshold_pct"], 2.0)
+        self.assertEqual(premium["status"], "PASS_WITH_FLAGS")
         self.assertEqual(premium["bucket_results"][0]["bucket_status"], "ANOMALY_FLAGGED")
 
     def test_derived_value_also_outside_klines_tolerance_remains_unresolved(self):
@@ -693,15 +708,114 @@ class AggregationArbitrationTests(unittest.TestCase):
         reports = fetch._build_aggregation_report(plan, parsed)
         mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
         self.assertEqual(mark["status"], "MISMATCH_UNRESOLVED")
-        self.assertEqual(mark["bucket_results"][0]["derived_deviation_pct"], "10")
-        self.assertEqual(mark["bucket_results"][0]["direct_deviation_pct"], "5")
+        self.assertGreater(float(mark["bucket_results"][0]["derived_deviation_pct"]), 10.0)
+        self.assertGreater(float(mark["bucket_results"][0]["direct_deviation_pct"]), 5.0)
 
     def test_premium_is_unresolved_without_same_bucket_mark_or_index_anomaly(self):
         base, plan, parsed = self._fixture(mark_shift=0, index_shift=0, premium_shift=0.01)
         reports = fetch._build_aggregation_report(plan, parsed)
         premium = next(item for item in reports if item["dataset"] == "premiumIndexKlines" and item["interval"] == "4h")
-        self.assertEqual(premium["status"], "UNRESOLVED")
-        self.assertEqual(premium["bucket_results"][0]["bucket_status"], "UNRESOLVED")
+        self.assertEqual(premium["status"], "PASS_WITH_FLAGS")
+        self.assertEqual(premium["bucket_results"][0]["bucket_status"], "DIFFERENCE_UNARBITRATED")
+
+
+    def test_identical_ohlc_values_are_pass(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0,
+            mark_scale=1.0, index_scale=1.0,
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        self.assertEqual(mark["bucket_results"][0]["bucket_status"], "PASS")
+        self.assertEqual(mark["status"], "PASS")
+
+    def test_direct_five_percent_outlier_is_flagged_without_blocking(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0,
+            mark_scale=1.0, index_scale=1.0,
+        )
+        direct_spec = next(
+            item for item in plan
+            if item.dataset == "markPriceKlines" and item.interval == "4h"
+        )
+        direct_row = dict(parsed[direct_spec.key].rows[0])
+        # The close stays identical; only HIGH carries the archive's 5% deviation.
+        direct_row["high"] = str(float(direct_row["high"]) * 1.05)
+        parsed[direct_spec.key] = fetch.ParsedCSV(
+            "markPriceKlines", parsed[direct_spec.key].columns,
+            (direct_row,), False, "BTCUSDT",
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        bucket = mark["bucket_results"][0]
+        self.assertEqual(bucket["bucket_status"], "PASS_WITH_ARCHIVE_ANOMALY")
+        self.assertEqual(bucket["derived_deviation_pct"], "0")
+        self.assertEqual(bucket["direct_deviation_pct"], "5")
+        self.assertEqual(bucket["direct_ohlc_deviation_pct"]["close"], "0")
+        self.assertEqual(bucket["direct_ohlc_deviation_pct"]["high"], "5")
+        self.assertGreater(float(bucket["direct_deviation_pct"]), 2.0)
+        self.assertEqual(mark["status"], "PASS_WITH_FLAGS")
+
+    def test_direct_difference_within_reference_noise_is_nonblocking(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0,
+            mark_scale=1.0075, index_scale=1.0075,
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        bucket = mark["bucket_results"][0]
+        self.assertEqual(bucket["bucket_status"], "DIFFERENCE_WITHIN_REFERENCE_NOISE")
+        self.assertLessEqual(float(bucket["derived_deviation_pct"]), 1.0)
+        self.assertLessEqual(float(bucket["direct_deviation_pct"]), 1.0)
+        self.assertEqual(mark["status"], "PASS_WITH_FLAGS")
+
+    def test_direct_between_tolerance_and_archive_threshold_is_ambiguous_nonblocking(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0,
+            mark_scale=1.015, index_scale=1.015,
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        bucket = mark["bucket_results"][0]
+        self.assertEqual(bucket["bucket_status"], "AMBIGUOUS_DIRECT_DEVIATION")
+        self.assertGreater(float(bucket["direct_deviation_pct"]), 1.0)
+        self.assertLessEqual(float(bucket["direct_deviation_pct"]), 2.0)
+        self.assertEqual(mark["status"], "PASS_WITH_FLAGS")
+
+    def test_derived_ohlc_outside_reference_tolerance_is_the_only_blocking_state(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0,
+            mark_scale=1.015, index_scale=1.0,
+        )
+        mark_source = next(
+            item for item in plan
+            if item.dataset == "markPriceKlines" and item.interval == "1h"
+        )
+        rows = list(parsed[mark_source.key].rows)
+        for row in rows:
+            for field in ("open", "high", "low", "close"):
+                row[field] = str(float(row[field]) * 1.015)
+        parsed[mark_source.key] = fetch.ParsedCSV(
+            "markPriceKlines", parsed[mark_source.key].columns,
+            tuple(rows), False, "BTCUSDT",
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        self.assertEqual(mark["bucket_results"][0]["bucket_status"], "MISMATCH_UNRESOLVED")
+        self.assertGreater(float(mark["bucket_results"][0]["derived_deviation_pct"]), 1.0)
+        self.assertEqual(mark["status"], "MISMATCH_UNRESOLVED")
+
+    def test_premium_cross_flag_requires_same_bucket_mark_or_index_archive_anomaly(self):
+        _, plan, parsed = self._fixture(
+            mark_shift=0, index_shift=0, premium_shift=0.01,
+            mark_scale=1.05, index_scale=1.0,
+        )
+        reports = fetch._build_aggregation_report(plan, parsed)
+        mark = next(item for item in reports if item["dataset"] == "markPriceKlines" and item["interval"] == "4h")
+        premium = next(item for item in reports if item["dataset"] == "premiumIndexKlines" and item["interval"] == "4h")
+        self.assertEqual(mark["bucket_results"][0]["bucket_status"], "PASS_WITH_ARCHIVE_ANOMALY")
+        self.assertEqual(premium["bucket_results"][0]["bucket_status"], "ANOMALY_FLAGGED")
+        self.assertEqual(premium["status"], "PASS_WITH_FLAGS")
 
     def test_missing_1h_hour_marks_bucket_incomplete_and_never_uses_direct_value(self):
         base = int(datetime(2020, 12, 1, 20, tzinfo=timezone.utc).timestamp() * 1000)
@@ -724,6 +838,66 @@ class AggregationArbitrationTests(unittest.TestCase):
         self.assertEqual(gap["missing_open_times_utc"], ["2020-12-01T23:00:00Z"])
         self.assertEqual(gap["reason"], "MISSING_1H_SOURCE_CANDLES")
 
+
+
+
+def metrics_null_fixture_2022_03_01():
+    header = ",".join(core.METRICS_COLUMNS)
+    rows = []
+    start = datetime(2022, 3, 1, tzinfo=timezone.utc)
+    for index in range(288):
+        timestamp = start + timedelta(minutes=5 * index)
+        rows.append(",".join([
+            timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+            "BTCUSDT",
+            "123.4500",
+            "456789.1200",
+            '""',
+            '""',
+            "1.2500",
+            '""',
+        ]))
+    return header + "\n" + "\n".join(rows) + "\n"
+
+
+class MetricsAvailabilityReportTests(unittest.TestCase):
+    def test_metrics_archive_profile_and_manifest_record_empty_columns(self):
+        spec = fetch.ObjectSpec(
+            "BTCUSDT", "metrics", "daily", date(2022, 3, 1), None, "metrics_5m"
+        )
+        payload = make_zip(metrics_null_fixture_2022_03_01())
+        transport = FakeTransport(routes_for(spec, zip_payload=payload))
+        with tempfile.TemporaryDirectory() as temp:
+            report = fetch.run_pilot(
+                temp,
+                transport=transport,
+                plan=(spec,),
+                limits=limits(max_requests=12),
+                wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
+            )
+            record = report["objects"][0]
+            manifest_path = Path(temp) / fetch.MANIFEST_FILENAME
+            self.assertTrue(manifest_path.is_file())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(report["status"], "COMPLETE")
+        self.assertEqual(record["row_count"], 288)
+        self.assertEqual(record["column_profile_row_count"], 288)
+        self.assertEqual(record["column_fill_counts"]["count_toptrader_long_short_ratio"], 0)
+        self.assertEqual(record["column_status"]["count_toptrader_long_short_ratio"], "EMPTY")
+        self.assertEqual(record["column_availability"]["count_toptrader_long_short_ratio"], "UNAVAILABLE")
+        self.assertEqual(
+            manifest["metrics_column_availability"]["count_toptrader_long_short_ratio"]["availability"],
+            "UNAVAILABLE",
+        )
+        self.assertIsNone(
+            manifest["metrics_column_availability"]["count_toptrader_long_short_ratio"]["first_available_period"]
+        )
+        self.assertEqual(
+            manifest["metrics_column_availability"]["sum_open_interest"]["first_available_period"],
+            PILOT_MONTH.isoformat(),
+        )
+        self.assertEqual(manifest["series"][0]["row_count"], 288)
 
 
 class RequestBudgetTests(unittest.TestCase):

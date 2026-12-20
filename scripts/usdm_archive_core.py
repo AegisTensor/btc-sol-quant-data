@@ -29,6 +29,8 @@ METRICS_COLUMNS = (
     "count_toptrader_long_short_ratio", "sum_toptrader_long_short_ratio",
     "count_long_short_ratio", "sum_taker_long_short_vol_ratio",
 )
+METRICS_REQUIRED_COLUMNS = ("sum_open_interest", "sum_open_interest_value")
+METRICS_NUMERIC_COLUMNS = METRICS_COLUMNS[2:]
 FUNDING_COLUMNS = ("calc_time", "funding_interval_hours", "last_funding_rate")
 
 _KLINE_HEADER_ALIASES = {
@@ -66,7 +68,7 @@ class SchemaMismatch(ArchiveError):
 class ParsedCSV:
     dataset: str
     columns: tuple[str, ...]
-    rows: tuple[dict[str, str], ...]
+    rows: tuple[dict[str, Any], ...]
     header_present: bool
     symbol: str | None = None
 
@@ -287,7 +289,7 @@ def parse_csv(
     if not data:
         raise SchemaMismatch("CSV has a header but no data rows")
 
-    parsed: list[dict[str, str]] = []
+    parsed: list[dict[str, Any]] = []
     for row_number, row in enumerate(data, start=2 if header_present else 1):
         if len(row) != len(columns):
             raise SchemaMismatch(f"row {row_number}: expected {len(columns)} columns, got {len(row)}")
@@ -316,8 +318,16 @@ def parse_csv(
                 raise SchemaMismatch(f"row {row_number}: invalid create_time: {exc}") from exc
             if values["symbol"] not in ALLOWED_SYMBOLS:
                 raise SchemaMismatch(f"row {row_number}: unsupported symbol")
-            for field in METRICS_COLUMNS[2:]:
-                _validate_decimal(values[field], field, row_number)
+            for field in METRICS_NUMERIC_COLUMNS:
+                raw_value = values[field]
+                if raw_value == "":
+                    if field in METRICS_REQUIRED_COLUMNS:
+                        raise SchemaMismatch(
+                            f"row {row_number}: required metrics field {field} is empty"
+                        )
+                    values[field] = None
+                else:
+                    _validate_decimal(raw_value, field, row_number)
         else:
             try:
                 normalize_timestamp(values["calc_time"], "ms")
@@ -333,7 +343,7 @@ def deduplicate_metrics(
     rows: Iterable[Mapping[str, Any]],
     key_fields: Sequence[str] = ("create_time", "symbol"),
 ) -> dict[str, Any]:
-    """Collapse byte-for-byte-equivalent rows; quarantine every conflicting row."""
+    """Collapse rows equal across every field (including NULL); quarantine conflicts."""
     grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         item = dict(row)
@@ -347,11 +357,7 @@ def deduplicate_metrics(
     exact = 0
     for key in sorted(grouped, key=lambda item: tuple(str(value) for value in item)):
         items = grouped[key]
-        distinct = {
-            json.dumps(item, sort_keys=True, separators=(",", ":"), default=str)
-            for item in items
-        }
-        if len(distinct) == 1:
+        if all(item == items[0] for item in items[1:]):
             kept.append(items[0])
             exact += len(items) - 1
         else:
@@ -440,6 +446,39 @@ def aggregate_ohlcv_1h(
     return tuple(output), tuple(discarded)
 
 
+def metrics_column_profile(
+    rows: Iterable[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Return per-file non-empty counts and FULL/PARTIAL/EMPTY status per column."""
+    materialized = tuple(rows)
+    row_count = len(materialized)
+    fill_counts = {
+        field: sum(
+            1 for row in materialized
+            if row.get(field) is not None and str(row[field]).strip() != ""
+        )
+        for field in METRICS_COLUMNS
+    }
+    statuses = {
+        field: (
+            "FULL" if row_count and fill_counts[field] == row_count
+            else "PARTIAL" if fill_counts[field] > 0
+            else "EMPTY"
+        )
+        for field in METRICS_COLUMNS
+    }
+    availability = {
+        field: "UNAVAILABLE" if statuses[field] == "EMPTY" else statuses[field]
+        for field in METRICS_COLUMNS
+    }
+    return {
+        "column_profile_row_count": row_count,
+        "column_fill_counts": fill_counts,
+        "column_status": statuses,
+        "column_availability": availability,
+    }
+
+
 def aggregate_metrics_5m(
     rows: Iterable[Mapping[str, Any]],
     target_interval_ms: int,
@@ -472,9 +511,21 @@ def aggregate_metrics_5m(
             "bucket_complete": len(items) == expected,
         }
         for field in fields:
-            values = [_decimal(row[field]) for row in items]
-            record[field + "_last"] = values[-1]
-            record[field + "_mean"] = sum(values, Decimal(0)) / Decimal(len(values))
+            values = [
+                _decimal(row[field])
+                for row in items
+                if row.get(field) is not None and str(row[field]).strip() != ""
+            ]
+            column_sample_count = len(values)
+            record[field + "_last"] = values[-1] if values else None
+            record[field + "_mean"] = (
+                sum(values, Decimal(0)) / Decimal(column_sample_count)
+                if column_sample_count else None
+            )
+            record[field + "_sample_count"] = column_sample_count
+            record[field + "_coverage_fraction"] = (
+                Decimal(column_sample_count) / Decimal(expected)
+            )
         output.append(record)
     # Metrics partial buckets remain useful observations; none are discarded.
     return tuple(output), ()
@@ -574,6 +625,24 @@ def validate_manifest(
                     ages.append((now.timestamp() * 1000 - last_ms) / 60_000)
             except (ValueError, TypeError):
                 errors.append(f"series_{index}_invalid_timestamp")
+        column_status = item.get("column_status")
+        column_availability = item.get("column_availability")
+        if isinstance(column_status, Mapping):
+            for column, state in column_status.items():
+                if state == "EMPTY":
+                    warnings.append(f"series_{index}_column_{column}_unavailable")
+                elif state == "PARTIAL":
+                    warnings.append(f"series_{index}_column_{column}_partial")
+                elif state not in {"FULL", "EMPTY", "PARTIAL"}:
+                    errors.append(f"series_{index}_column_{column}_invalid_status")
+        if isinstance(column_availability, Mapping):
+            for column, state in column_availability.items():
+                if state == "UNAVAILABLE":
+                    warning = f"series_{index}_column_{column}_unavailable"
+                    if warning not in warnings:
+                        warnings.append(warning)
+                elif state not in {"FULL", "PARTIAL", "UNAVAILABLE"}:
+                    errors.append(f"series_{index}_column_{column}_invalid_availability")
         if item.get("unclassified_gaps"):
             errors.append(f"series_{index}_unclassified_gaps")
         if item.get("duplicate_conflicts"):
