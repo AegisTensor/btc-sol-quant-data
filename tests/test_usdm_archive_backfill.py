@@ -129,7 +129,7 @@ class BackfillPlanTests(unittest.TestCase):
 
     def test_universe_and_archive_paths_are_restricted(self):
         with self.assertRaises(ValueError):
-            fetch.ObjectSpec("LITUSDT", "klines", "monthly", date(2023, 1, 1), "1h")
+            fetch.ObjectSpec("LITUSDT", "klines", "monthly", date(2023, 1, 1), "1h").key
         spec = fetch.ObjectSpec("BTCUSDT", "klines", "monthly", date(2023, 1, 1), "1h")
         self.assertEqual(
             spec.key,

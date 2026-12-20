@@ -619,18 +619,23 @@ def _read_csv(path: Path) -> tuple[list[str], list[dict[str, str]]]:
 def _upsert_csv(
     store: fetch.OutputStore, relative: str, fields: Sequence[str],
     rows: Iterable[Mapping[str, Any]], key_fields: Sequence[str],
+    *, replace_existing_keys: bool = False,
 ) -> dict[str, Any]:
     path = store.safe_path(relative)
     old_fields, old_rows = _read_csv(path)
     if old_fields and tuple(old_fields) != tuple(fields):
         raise BackfillIntegrityError(f"output schema mismatch: {relative}")
     merged: dict[tuple[str, ...], dict[str, str]] = {}
-    for row in (*old_rows, *[
-        {field: _csv_value(item.get(field)) for field in fields} for item in rows
-    ]):
+    for row in old_rows:
         clean = {field: _csv_value(row.get(field)) for field in fields}
         key = tuple(clean[field] for field in key_fields)
         if key in merged and merged[key] != clean:
+            raise BackfillIntegrityError(f"duplicate existing output key: {relative} {key}")
+        merged[key] = clean
+    for item in rows:
+        clean = {field: _csv_value(item.get(field)) for field in fields}
+        key = tuple(clean[field] for field in key_fields)
+        if key in merged and merged[key] != clean and not replace_existing_keys:
             raise BackfillIntegrityError(f"duplicate output key conflict: {relative} {key}")
         merged[key] = clean
     ordered = [merged[key] for key in sorted(merged, key=lambda tup: tuple(
@@ -788,7 +793,7 @@ def _finalize_funding(store: fetch.OutputStore, symbol: str) -> None:
                 "next_event_unknown": True,
             })
         _upsert_csv(store, _relative("fundingRate", interval, symbol),
-                    FUNDING_AGG_FIELDS, rows, ("open_time",))
+                    FUNDING_AGG_FIELDS, rows, ("open_time",), replace_existing_keys=True)
 
 
 def _arbitrate_sample(
