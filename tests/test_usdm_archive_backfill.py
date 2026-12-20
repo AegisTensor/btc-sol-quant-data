@@ -600,11 +600,11 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
                 "bytes": 4096, "sha256": "d" * 64,
             },
         }
-        manifest_bytes = json.dumps(
-            manifest, sort_keys=True, separators=(",", ":")
+        manifest_bytes = (
+            json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         ).encode("utf-8")
-        checkpoint_bytes = json.dumps(
-            checkpoint, sort_keys=True, separators=(",", ":")
+        checkpoint_bytes = (
+            json.dumps(checkpoint, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         ).encode("utf-8")
 
         self.assertGreater(len(plan), 2500)
