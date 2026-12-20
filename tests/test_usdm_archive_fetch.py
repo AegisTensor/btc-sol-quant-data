@@ -174,6 +174,53 @@ class PilotPlanningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fetch.build_pilot_plan(PILOT_MONTH, symbol="DAMDUSDT", as_of=date(2026, 12, 18))
 
+    def test_unapproved_symbol_is_rejected_before_any_transport_request(self):
+        transport = FakeTransport({})
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "unsupported USD-M symbol"):
+                fetch.run_pilot(
+                    temp, symbol="DAMDUSDT", transport=transport,
+                    month=PILOT_MONTH, limits=limits(max_requests=300),
+                )
+            self.assertEqual(transport.calls, [])
+            self.assertFalse(Path(temp).exists())
+
+    def test_cli_rejects_unapproved_symbol_during_argument_parsing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            with self.assertRaises(SystemExit) as raised:
+                fetch.main([
+                    "--pilot", "--symbol", "DAMDUSDT",
+                    "--output-dir", str(output),
+                ])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertFalse(output.exists())
+
+    def test_checkpoint_copied_from_another_symbol_is_rejected(self):
+        btc_plan = fetch.build_pilot_plan(
+            PILOT_MONTH, symbol="BTCUSDT", as_of=date(2026, 12, 18)
+        )
+        eth_plan = fetch.build_pilot_plan(
+            PILOT_MONTH, symbol="ETHUSDT", as_of=date(2026, 12, 18)
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            # Simulate a BTC checkpoint copied into ETH's symbol-scoped directory.
+            store = fetch.OutputStore(Path(temp) / "ETHUSDT")
+            store.write_json(fetch.CHECKPOINT_FILENAME, {
+                "schema_version": 2,
+                "symbol": "BTCUSDT",
+                "plan_id_sha256": fetch._plan_identity(btc_plan, "BTCUSDT"),
+                "cursor": 0,
+                "objects": [None for _ in btc_plan],
+            })
+            transport = FakeTransport({})
+            with self.assertRaisesRegex(fetch.PlanError, "symbol or pilot plan"):
+                fetch.run_pilot(
+                    temp, symbol="ETHUSDT", transport=transport, plan=eth_plan,
+                    limits=limits(max_requests=300),
+                )
+            self.assertEqual(transport.calls, [])
+
 
 class TransportSecurityTests(unittest.TestCase):
     def test_only_exact_https_archive_host_is_allowed(self):
@@ -277,16 +324,17 @@ class ArchiveObjectTests(unittest.TestCase):
                 sleeper=clock.sleep,
                 wall_clock=wall_time or (lambda: datetime(2026, 12, 18, tzinfo=timezone.utc)),
             )
+            symbol_output = Path(temp) / spec.symbol
             checkpoint = json.loads(
-                (Path(temp) / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+                (symbol_output / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
             )
-            return report, checkpoint, fake.calls, Path(temp)
+            return report, checkpoint, fake.calls, symbol_output
 
     def test_verified_archive_is_cached_and_checkpoint_cursor_advances(self):
         spec = one_spec("klines")
         fake = FakeTransport(routes_for(spec))
         with tempfile.TemporaryDirectory() as temp:
-            output = Path(temp)
+            output = Path(temp) / "BTCUSDT"
             report = fetch.run_pilot(
                 temp,
                 transport=fake,
@@ -300,28 +348,66 @@ class ArchiveObjectTests(unittest.TestCase):
             self.assertEqual(report["status"], "COMPLETE")
             self.assertEqual(report["objects"][0]["status"], "VERIFIED")
             self.assertEqual(checkpoint["cursor"], 1)
+            self.assertEqual(checkpoint["schema_version"], 2)
+            self.assertEqual(checkpoint["symbol"], "BTCUSDT")
+            self.assertEqual(output.name, "BTCUSDT")
+            self.assertEqual(report["output_directory"], str(output.resolve()))
             self.assertEqual(len(fake.calls), 2)
             archive_path = output / report["objects"][0]["archive_path"]
             self.assertTrue(archive_path.is_file())
             self.assertTrue((output / fetch.REPORT_FILENAME).is_file())
             self.assertTrue(str(archive_path.resolve()).startswith(str(output.resolve())))
 
-    def test_404_checksum_is_recorded_as_confirmed_absence(self):
-        spec = one_spec()
+    def test_prelaunch_checksum_404_is_confirmed_and_does_not_stop(self):
+        spec = fetch.ObjectSpec(
+            "SOLUSDT", "klines", "monthly", date(2020, 8, 1), "1h", "primary_1h"
+        )
         transport = FakeTransport({
             spec.checksum_url: fetch.HTTPResponse(404, {}, b""),
         })
         with tempfile.TemporaryDirectory() as temp:
             report = fetch.run_pilot(
-                temp, transport=transport, plan=(spec,), limits=limits(max_requests=12),
+                temp, symbol="SOLUSDT", transport=transport, plan=(spec,),
+                limits=limits(max_requests=12),
                 wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
             )
+            checkpoint = json.loads(
+                (Path(temp) / "SOLUSDT" / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+            )
+        record = report["objects"][0]
         self.assertEqual(report["status"], "COMPLETE")
-        self.assertEqual(report["objects"][0]["status"], "ABSENT_CONFIRMED")
+        self.assertEqual(record["status"], "ABSENT_CONFIRMED")
+        self.assertTrue(record["absence_expected_by_launch_date"])
+        self.assertFalse(record["absence_blocks_pilot"])
+        self.assertEqual(record["availability_start_date"], "2020-09-14")
+        self.assertEqual(record["archive_period_end_date"], "2020-08-31")
         self.assertEqual(report["cursor"], 1)
+        self.assertEqual(checkpoint["symbol"], "SOLUSDT")
         self.assertEqual(len(transport.calls), 1)
 
-    def test_404_zip_is_recorded_as_confirmed_absence(self):
+    def test_postlaunch_checksum_404_is_unexpected_and_halts(self):
+        spec = fetch.ObjectSpec(
+            "SOLUSDT", "klines", "monthly", date(2020, 10, 1), "1h", "primary_1h"
+        )
+        transport = FakeTransport({
+            spec.checksum_url: fetch.HTTPResponse(404, {}, b""),
+        })
+        with tempfile.TemporaryDirectory() as temp:
+            report = fetch.run_pilot(
+                temp, symbol="SOLUSDT", transport=transport, plan=(spec,),
+                limits=limits(max_requests=12),
+                wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
+            )
+        record = report["objects"][0]
+        self.assertEqual(report["status"], "HALTED")
+        self.assertEqual(record["status"], "ABSENT_UNEXPECTED")
+        self.assertFalse(record["absence_expected_by_launch_date"])
+        self.assertTrue(record["absence_blocks_pilot"])
+        self.assertEqual(report["cursor"], 0)
+        self.assertIn("availability starts 2020-09-14", report["stop_reason"])
+        self.assertEqual(len(transport.calls), 1)
+
+    def test_zip_404_after_successful_checksum_is_inconsistent_and_halts(self):
         spec = one_spec()
         routes = routes_for(spec)
         routes[spec.url] = fetch.HTTPResponse(404, {}, b"")
@@ -331,8 +417,12 @@ class ArchiveObjectTests(unittest.TestCase):
                 temp, transport=transport, plan=(spec,), limits=limits(max_requests=12),
                 wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
             )
-        self.assertEqual(report["objects"][0]["status"], "ABSENT_CONFIRMED")
-        self.assertEqual(report["cursor"], 1)
+        record = report["objects"][0]
+        self.assertEqual(report["status"], "HALTED")
+        self.assertEqual(record["status"], "ABSENCE_INCONSISTENT")
+        self.assertEqual(record["absence_source"], "zip")
+        self.assertTrue(record["absence_blocks_pilot"])
+        self.assertEqual(report["cursor"], 0)
         self.assertEqual(len(transport.calls), 2)
 
     def test_bad_checksum_stops_with_checksum_mismatch_and_no_cursor_advance(self):
@@ -476,9 +566,10 @@ class ArchiveObjectTests(unittest.TestCase):
     def test_checkpoint_plan_mismatch_is_rejected(self):
         spec = one_spec()
         with tempfile.TemporaryDirectory() as temp:
-            store = fetch.OutputStore(temp)
+            store = fetch.OutputStore(Path(temp) / "BTCUSDT")
             store.write_json(fetch.CHECKPOINT_FILENAME, {
-                "schema_version": 1,
+                "schema_version": 2,
+                "symbol": "BTCUSDT",
                 "plan_id_sha256": "not-the-plan",
                 "cursor": 0,
                 "objects": [None],
@@ -507,7 +598,7 @@ class ForensicFailureTests(unittest.TestCase):
             wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
         )
         checkpoint = json.loads(
-            (Path(temp) / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+            (Path(temp) / "BTCUSDT" / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
         )
         return temp, report, checkpoint
 
@@ -898,6 +989,16 @@ class MetricsAvailabilityReportTests(unittest.TestCase):
             date(2022, 3, 1).isoformat(),
         )
         self.assertEqual(manifest["series"][0]["row_count"], 288)
+        symbol_summary = report["symbol_summary_by_symbol"]["BTCUSDT"]
+        self.assertEqual(len(symbol_summary["metrics_column_profiles"]), 1)
+        self.assertEqual(
+            symbol_summary["metrics_column_profiles"][0]["column_status"][
+                "count_toptrader_long_short_ratio"
+            ],
+            "EMPTY",
+        )
+        self.assertTrue(symbol_summary["families"]["metrics"]["exists"])
+        self.assertEqual(symbol_summary["availability_start_date"], "2019-09-09")
 
 
 class RequestBudgetTests(unittest.TestCase):
@@ -948,7 +1049,7 @@ class RequestBudgetTests(unittest.TestCase):
                 wall_clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc),
             )
             checkpoint = json.loads(
-                (Path(temp) / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
+                (Path(temp) / "BTCUSDT" / fetch.CHECKPOINT_FILENAME).read_text(encoding="utf-8")
             )
         self.assertEqual(report["status"], "HALTED")
         self.assertEqual(checkpoint["cursor"], 0)
