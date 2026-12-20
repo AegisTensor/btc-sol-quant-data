@@ -1,7 +1,7 @@
 # Estado de datos BTC/ETH/SOL/XRP
 
-- Generado UTC: 2026-12-20T17:03:50.387919+00:00
-- Hora Binance UTC: 2026-12-20T17:03:50.320000+00:00
+- Generado UTC: 2026-12-20T17:56:58.685655+00:00
+- Hora Binance UTC: 2026-12-20T17:56:58.617000+00:00
 - Fuente: https://data-api.binance.vision
 - Mercado: Binance Spot
 - API Key: no utilizada
