@@ -417,6 +417,7 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
             output_path = store.safe_path(
                 f"{backfill.ROOT}/metrics/1h/BTCUSDT.csv"
             )
+            output_exists = output_path.is_file()
             fields, hourly = backfill._read_csv(output_path)
             profile_path = store.safe_path(
                 backfill._metrics_profile_report_path("BTCUSDT")
@@ -425,19 +426,8 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
             manifest = store.read_json(backfill.MANIFEST_PATH)
             checkpoint = store.read_json(backfill.CHECKPOINT_PATH)
 
-        self.assertTrue(
-            output_path.is_file(),
-            json.dumps({
-                "status": report["status"], "stop_reason": report["stop_reason"],
-                "objects_verified_total": report["objects_verified_total"],
-                "objects_in_plan": report["objects_in_plan"],
-                "object_states": [
-                    (item.get("status"), item.get("key"), item.get("gap"))
-                    for item in checkpoint["objects"]
-                ],
-                "calls": [item["url"] for item in transport.calls],
-            }, sort_keys=True),
-        )
+        self.assertTrue(output_exists, report["status"])
+
         self.assertEqual(len(hourly), 4)
         self.assertIn("sum_open_interest_last", fields)
         self.assertEqual(
@@ -540,24 +530,11 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
             one_hour_path = store.safe_path(
                 f"{backfill.ROOT}/premium_index_klines/1h/BTCUSDT.csv"
             )
-            four_hour_path = store.safe_path(
-                f"{backfill.ROOT}/premium_index_klines/4h/BTCUSDT.csv"
-            )
+            one_hour_exists = one_hour_path.is_file()
+            four_hour_exists = four_hour_path.exists()
 
-        self.assertTrue(
-            one_hour_path.is_file(),
-            json.dumps({
-                "status": result["status"], "stop_reason": result["stop_reason"],
-                "objects_verified_total": result["objects_verified_total"],
-                "objects_in_plan": result["objects_in_plan"],
-                "object_states": [
-                    (item.get("status"), item.get("key"), item.get("gap"))
-                    for item in manifest["objects"]
-                ],
-                "calls": [item["url"] for item in FakeTransport(routes).calls],
-            }, sort_keys=True),
-        )
-        self.assertFalse(four_hour_path.exists())
+        self.assertTrue(one_hour_exists)
+        self.assertFalse(four_hour_exists)
         relevant = [item for item in manifest["known_gaps"]
                     if item.get("dataset") == "premiumIndexKlines"]
         self.assertTrue(relevant)
