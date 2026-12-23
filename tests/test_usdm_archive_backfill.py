@@ -9,6 +9,7 @@ import threading
 import unittest
 import zipfile
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -218,6 +219,7 @@ class BackfillExecutionTests(unittest.TestCase):
             transport=transport, limits=limits or tiny_limits(),
             wall_clock=fixed_clock(now), monotonic_clock=clock,
             sleeper=clock.sleep, discover_bounds=False, plan_override=plan,
+            enable_daily_gap_fill=False,
         )
 
     def test_checksum_404_is_a_known_nonblocking_gap(self):
@@ -316,6 +318,7 @@ class BackfillExecutionTests(unittest.TestCase):
                     transport=FakeTransport(routes), limits=tiny_limits(),
                     wall_clock=fixed_clock(now), monotonic_clock=clock,
                     sleeper=clock.sleep, discover_bounds=False, plan_override=(spec,),
+                    enable_daily_gap_fill=False,
                 )
                 self.assertEqual(report["status"], "COMPLETE")
                 path = Path(temp) / backfill.ROOT / "klines" / "1d" / "BTCUSDT.csv"
@@ -368,7 +371,7 @@ class BackfillExecutionTests(unittest.TestCase):
                 transport=transport, limits=tiny_limits(),
                 wall_clock=fixed_clock(now), monotonic_clock=clock,
                 sleeper=clock.sleep, discover_bounds=False,
-                plan_override=(present, absent),
+                plan_override=(present, absent), enable_daily_gap_fill=False,
             )
             store = fetch.OutputStore(temp)
             manifest = store.read_json(backfill.MANIFEST_PATH)
@@ -474,6 +477,7 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
                 transport=transport, limits=tiny_limits(),
                 wall_clock=fixed_clock(now), monotonic_clock=clock,
                 sleeper=clock.sleep, discover_bounds=False, plan_override=plan,
+                enable_daily_gap_fill=False,
             )
             store = fetch.OutputStore(temp)
             output_path = store.safe_path(
@@ -557,6 +561,7 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
                 transport=transport, limits=tiny_limits(100),
                 wall_clock=fixed_clock(now), monotonic_clock=clock,
                 sleeper=clock.sleep, discover_bounds=False, plan_override=tuple(plan),
+                enable_daily_gap_fill=False,
             )
             store = fetch.OutputStore(temp)
             manifest = store.read_json(backfill.MANIFEST_PATH)
@@ -682,6 +687,533 @@ class BackfillExpandedIntegrationTests(unittest.TestCase):
         self.assertNotIn(b"validation_rows", checkpoint_bytes)
         self.assertNotIn(b"metrics_day_profiles", checkpoint_bytes)
 
+def csv_without_open_times(text: str, excluded: set[int]) -> str:
+    rows = []
+    for line in text.splitlines():
+        if not line:
+            continue
+        try:
+            timestamp = int(line.split(",", 1)[0])
+        except ValueError:
+            continue
+        if timestamp not in excluded:
+            rows.append(line)
+    return "\n".join(rows) + "\n"
+
+
+def price_daily_specs(dataset: str, day: date):
+    return fetch.ObjectSpec(
+        "BTCUSDT", dataset, "daily", day, "1h", "daily_gap_fill"
+    )
+
+
+class DailyGapFillIntegrationTests(unittest.TestCase):
+    def _monthly_spec(self, dataset, month=date(2023, 2, 1)):
+        return fetch.ObjectSpec(
+            "BTCUSDT", dataset, "monthly", month, "1h", "primary_1h"
+        )
+
+    def _full_month_csv(self, month, *, dataset="klines", exclusions=()):
+        start = datetime.combine(month, datetime.min.time(), tzinfo=timezone.utc)
+        count = backfill._month_days(month) * 24
+        source = kline_csv(start, count)
+        return csv_without_open_times(source, set(exclusions))
+
+    def _daily_day_csv(self, month, day):
+        source = self._full_month_csv(month)
+        start_ms = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+        end_ms = start_ms + 86_400_000
+        lines = [
+            line for line in source.splitlines()
+            if start_ms <= int(line.split(",", 1)[0]) < end_ms
+        ]
+        return "\n".join(lines) + "\n"
+
+    def _premium_month_csv(self, month):
+        start = datetime.combine(month, datetime.min.time(), tzinfo=timezone.utc)
+        rows = []
+        source = kline_csv(start, backfill._month_days(month) * 24)
+        for index, line in enumerate(source.splitlines()):
+            cells = line.split(",")
+            opening = Decimal("-0.0012") + Decimal(index % 12) * Decimal("0.0002")
+            closing = opening + Decimal("0.00003")
+            cells[1] = str(opening)
+            cells[2] = str(max(opening, closing) + Decimal("0.00002"))
+            cells[3] = str(min(opening, closing) - Decimal("0.00002"))
+            cells[4] = str(closing)
+            rows.append(",".join(cells))
+        return "\n".join(rows) + "\n"
+
+    def _premium_day_csv(self, month, day):
+        source = self._premium_month_csv(month)
+        start_ms = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+        end_ms = start_ms + 86_400_000
+        return "\n".join(
+            line for line in source.splitlines()
+            if start_ms <= int(line.split(",", 1)[0]) < end_ms
+        ) + "\n"
+
+    def _run_monthly(
+        self, temp, month, monthly_payloads, daily_payloads, *,
+        tolerance=2.0, premium_abs_tolerance=backfill.DAILY_GAP_FILL_PREMIUM_ABS_TOLERANCE,
+    ):
+        plan = tuple(self._monthly_spec(dataset, month) for dataset in monthly_payloads)
+        routes = {}
+        for spec in plan:
+            add_routes(routes, spec, monthly_payloads[spec.dataset])
+        for dataset_day, payload in daily_payloads.items():
+            dataset, day = dataset_day
+            daily_spec = price_daily_specs(dataset, day)
+            if payload is None:
+                routes[daily_spec.checksum_url] = fetch.HTTPResponse(404, {}, b"")
+            else:
+                add_routes(routes, daily_spec, payload)
+        transport = FakeTransport(routes)
+        now = datetime(2026, 12, 23, 3, 30, tzinfo=timezone.utc)
+        clock = FakeClock()
+        report = backfill.run_backfill(
+            temp, symbol="BTCUSDT", from_month=month.strftime("%Y-%m"),
+            to_month=month.strftime("%Y-%m"), transport=transport,
+            limits=backfill.BackfillLimits(
+                max_requests=4500,
+                deadline_seconds=5400,
+                request_interval_seconds=1,
+                timeout_seconds=10,
+                daily_gap_fill_continuity_tolerance_pct=tolerance,
+                daily_gap_fill_premium_abs_tolerance=premium_abs_tolerance,
+            ),
+            wall_clock=fixed_clock(now), monotonic_clock=clock,
+            sleeper=clock.sleep, discover_bounds=False, plan_override=plan,
+        )
+        return report, transport
+
+    def test_premium_absolute_tolerance_accepts_negative_near_zero_daily_series(self):
+        month, day = date(2023, 2, 1), date(2023, 2, 13)
+        start = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+        missing = set(range(start, start + 86_400_000, 3_600_000))
+        monthly = {"premiumIndexKlines": make_zip(
+            csv_without_open_times(self._premium_month_csv(month), missing)
+        )}
+        daily = {("premiumIndexKlines", day): make_zip(self._premium_day_csv(month, day))}
+        with tempfile.TemporaryDirectory() as temp:
+            result, _ = self._run_monthly(
+                temp, month, monthly, daily, premium_abs_tolerance=0.005,
+            )
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            rows = backfill._price_rows(store, "premiumIndexKlines", "BTCUSDT")
+        fill = manifest["gap_fills"][0]
+        self.assertEqual(fill["status"], "FILLED_FROM_DAILY")
+        self.assertEqual(fill["candles_added"], 24)
+        self.assertEqual(fill["continuity_mode"], "absolute")
+        self.assertEqual(fill["continuity_tolerance_premium_abs"], "0.005")
+        self.assertEqual(manifest["parameters"]["daily_gap_fill_continuity_tolerance_pct"], 2.0)
+        self.assertEqual(manifest["parameters"]["daily_gap_fill_premium_abs_tolerance"], 0.005)
+        self.assertTrue(any(Decimal(row["open"]) < 0 for row in rows))
+        self.assertTrue(any(Decimal(row["open"]) > 0 for row in rows))
+        self.assertEqual(result["status"], "COMPLETE")
+
+    def test_premium_absolute_tolerance_rejects_whole_day_after_real_jump(self):
+        month, day = date(2023, 2, 1), date(2023, 2, 13)
+        start = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+        missing = set(range(start, start + 86_400_000, 3_600_000))
+        monthly = {"premiumIndexKlines": make_zip(
+            csv_without_open_times(self._premium_month_csv(month), missing)
+        )}
+        daily_lines = self._premium_day_csv(month, day).splitlines()
+        cells = daily_lines[1].split(",")
+        cells[1] = "0.01"
+        cells[2] = "0.0101"
+        cells[3] = "0.0099"
+        cells[4] = "0.01005"
+        daily_lines[1] = ",".join(cells)
+        with tempfile.TemporaryDirectory() as temp:
+            result, _ = self._run_monthly(
+                temp, month, monthly,
+                {("premiumIndexKlines", day): make_zip("\n".join(daily_lines) + "\n")},
+            )
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            rows = backfill._price_rows(store, "premiumIndexKlines", "BTCUSDT")
+        fill = manifest["gap_fills"][0]
+        self.assertEqual(fill["status"], "DAILY_VALIDATION_INCOMPLETE")
+        self.assertEqual(fill["candles_added"], 0)
+        self.assertTrue(any(
+            item["code"] == "OPEN_CLOSE_CONTINUITY_ABOVE_TOLERANCE"
+            and Decimal(item["gap_abs"]) > Decimal("0.005")
+            for item in fill["anomalies"]
+        ))
+        self.assertTrue(missing.isdisjoint({int(row["open_time"]) for row in rows}))
+        self.assertEqual(result["status"], "COMPLETE_WITH_ABSENCES")
+
+    def test_daily_checksum_archives_for_mark_index_premium_on_feb13_and_feb24(self):
+        month = date(2023, 2, 1)
+        days = (date(2023, 2, 13), date(2023, 2, 24))
+        datasets = ("markPriceKlines", "indexPriceKlines", "premiumIndexKlines")
+        missing = set()
+        for day in days:
+            first = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+            missing.add(first)
+            if day.day == 13:
+                missing.update(first + hour * 3_600_000 for hour in range(1, 24))
+        monthly = {
+            dataset: make_zip(self._full_month_csv(month, dataset=dataset, exclusions=missing))
+            for dataset in datasets
+        }
+        daily = {
+            (dataset, day): make_zip(self._daily_day_csv(month, day))
+            for dataset in datasets for day in days
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            result, transport = self._run_monthly(temp, month, monthly, daily)
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            outputs = {
+                dataset: backfill._price_rows(store, dataset, "BTCUSDT")
+                for dataset in datasets
+            }
+        self.assertEqual(len(manifest["gap_fills"]), 6)
+        for dataset in datasets:
+            self.assertEqual(len(outputs[dataset]), 28 * 24)
+            for day in days:
+                record = next(
+                    x for x in manifest["gap_fills"]
+                    if x["dataset"] == dataset and x["date"] == day.isoformat()
+                )
+                self.assertEqual(record["status"], "FILLED_FROM_DAILY")
+                self.assertEqual(record["family"], backfill.PRICE_OUTPUT_DIRS[dataset])
+                self.assertEqual(len(record["source_zip_sha256"]), 64)
+                self.assertEqual(record["object_key"], price_daily_specs(dataset, day).key)
+                expected_added = 24 if day.day == 13 else 1
+                self.assertEqual(record["candles_added"], expected_added)
+                known = next(x for x in manifest["known_gaps"]
+                             if x.get("dataset") == dataset and x.get("date") == day.isoformat())
+                self.assertEqual(known["status"], "FILLED_FROM_DAILY")
+        daily_checksum_urls = {
+            call["url"] for call in transport.calls if call["url"].endswith(".zip.CHECKSUM")
+        }
+        expected_checksum_urls = {
+            price_daily_specs(dataset, day).checksum_url
+            for dataset in datasets for day in days
+        }
+        self.assertEqual(len(daily_checksum_urls.intersection(expected_checksum_urls)), 6)
+        self.assertEqual(result["status"], "COMPLETE")
+
+    def test_daily_zip_containing_only_requested_missing_candles_is_accepted(self):
+        month, day = date(2023, 2, 1), date(2023, 2, 24)
+        missing_stamp = int(datetime.combine(
+            day, datetime.min.time(), tzinfo=timezone.utc
+        ).timestamp() * 1000) + 23 * 3_600_000
+        daily_rows = [
+            line for line in self._daily_day_csv(month, day).splitlines()
+            if int(line.split(",", 1)[0]) == missing_stamp
+        ]
+        monthly = {
+            "klines": make_zip(self._full_month_csv(month, exclusions={missing_stamp}))
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            _, _ = self._run_monthly(
+                temp, month, monthly,
+                {("klines", day): make_zip("\n".join(daily_rows) + "\n")},
+            )
+            manifest = fetch.OutputStore(temp).read_json(backfill.MANIFEST_PATH)
+            rows = backfill._price_rows(fetch.OutputStore(temp), "klines", "BTCUSDT")
+        fill = manifest["gap_fills"][0]
+        self.assertEqual(fill["status"], "FILLED_FROM_DAILY")
+        self.assertEqual(fill["candles_added"], 1)
+        self.assertFalse(any(
+            anomaly["code"] == "DAILY_SOURCE_MISSING_REQUIRED_HOURS"
+            for anomaly in fill["anomalies"]
+        ))
+        self.assertIn(missing_stamp, {int(row["open_time"]) for row in rows})
+
+    def test_daily_checksum_404_preserves_known_gap_without_blocking(self):
+        month, day = date(2023, 2, 1), date(2023, 2, 24)
+        dataset = "premiumIndexKlines"
+        exclusions = {int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)}
+        monthly = {dataset: make_zip(self._full_month_csv(month, dataset=dataset, exclusions=exclusions))}
+        with tempfile.TemporaryDirectory() as temp:
+            result, _ = self._run_monthly(temp, month, monthly, {(dataset, day): None})
+            manifest = fetch.OutputStore(temp).read_json(backfill.MANIFEST_PATH)
+        fill = manifest["gap_fills"][0]
+        self.assertEqual(fill["status"], "DAILY_CHECKSUM_404")
+        self.assertEqual(fill["candles_added"], 0)
+        known_gap = next(
+            item for item in manifest["known_gaps"]
+            if item.get("dataset") == dataset and item.get("date") == day.isoformat()
+        )
+        self.assertEqual(known_gap["status"], "DAILY_CHECKSUM_404")
+        self.assertEqual(result["status"], "COMPLETE_WITH_ABSENCES")
+        self.assertNotEqual(result["data_gate_usdm"]["status"], "BLOCKED")
+
+    def test_monthly_daily_conflict_keeps_monthly_and_fills_other_missing_hour(self):
+        month, day = date(2023, 2, 1), date(2023, 2, 13)
+        start = datetime.combine(month, datetime.min.time(), tzinfo=timezone.utc)
+        all_rows = kline_csv(start, 28 * 24).splitlines()
+        daily_text = self._daily_day_csv(month, day)
+        daily_lines = daily_text.splitlines()
+        conflicted_stamp = int(daily_lines[0].split(",", 1)[0])
+        missing_stamp = int(daily_lines[-1].split(",", 1)[0])
+        monthly_lines = []
+        for line in all_rows:
+            stamp = int(line.split(",", 1)[0])
+            if stamp == missing_stamp:
+                continue
+            if stamp == conflicted_stamp:
+                cells = line.split(",")
+                cells[1] = str(Decimal(cells[1]) + Decimal(100))
+                cells[2] = str(Decimal(cells[2]) + Decimal(100))
+                cells[3] = str(Decimal(cells[3]) + Decimal(100))
+                cells[4] = str(Decimal(cells[4]) + Decimal(100))
+                line = ",".join(cells)
+            monthly_lines.append(line)
+        monthly = {"klines": make_zip("\n".join(monthly_lines) + "\n")}
+        daily = {("klines", day): make_zip(daily_text)}
+        with tempfile.TemporaryDirectory() as temp:
+            _, _ = self._run_monthly(temp, month, monthly, daily)
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            output_rows = backfill._price_rows(store, "klines", "BTCUSDT")
+        row_by_time = {int(row["open_time"]): row for row in output_rows}
+        monthly_conflict_row = next(
+            line for line in monthly_lines if int(line.split(",", 1)[0]) == conflicted_stamp
+        ).split(",")
+        self.assertEqual(row_by_time[conflicted_stamp]["open"], monthly_conflict_row[1])
+        self.assertIn(missing_stamp, row_by_time)
+        self.assertEqual(len(manifest["monthly_daily_conflicts"]), 1)
+        self.assertEqual(manifest["monthly_daily_conflict_count"], 1)
+        self.assertEqual(manifest["monthly_daily_conflict_keys"], [price_daily_specs("klines", day).key])
+        conflict = manifest["monthly_daily_conflicts"][0]
+        self.assertEqual(conflict["code"], "MONTHLY_DAILY_CONFLICT")
+        self.assertEqual(conflict["resolution"], "KEEP_MONTHLY")
+        self.assertEqual(manifest["gap_fills"][0]["candles_added"], 1)
+
+    def test_identical_monthly_daily_overlap_is_noop_and_missing_bar_is_added(self):
+        month, day = date(2023, 2, 1), date(2023, 2, 24)
+        start = datetime.combine(month, datetime.min.time(), tzinfo=timezone.utc)
+        monthly_lines = kline_csv(start, 28 * 24).splitlines()
+        missing_stamp = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000) + 23 * 3_600_000
+        monthly_lines = [
+            line for line in monthly_lines if int(line.split(",", 1)[0]) != missing_stamp
+        ]
+        daily_text = self._daily_day_csv(month, day)
+        with tempfile.TemporaryDirectory() as temp:
+            _, _ = self._run_monthly(
+                temp, month, {"klines": make_zip("\n".join(monthly_lines) + "\n")},
+                {("klines", day): make_zip(daily_text)},
+            )
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            output_rows = backfill._price_rows(store, "klines", "BTCUSDT")
+        fill = manifest["gap_fills"][0]
+        self.assertEqual(fill["status"], "FILLED_FROM_DAILY")
+        self.assertEqual(fill["candles_added"], 1)
+        self.assertEqual(fill["identical_monthly_rows"], 23)
+        self.assertEqual(sum(1 for row in output_rows if int(row["open_time"]) == missing_stamp), 1)
+
+    def test_fill_across_month_boundary_uses_daily_keys_for_each_utc_date(self):
+        jan, feb = date(2023, 1, 1), date(2023, 2, 1)
+        jan_day, feb_day = date(2023, 1, 31), date(2023, 2, 1)
+        combined_source = kline_csv(
+            datetime.combine(jan, datetime.min.time(), tzinfo=timezone.utc), 59 * 24
+        )
+        month_files = {
+            "markPriceKlines": {
+                month: "\n".join(
+                    line for line in combined_source.splitlines()
+                    if datetime.fromtimestamp(int(line.split(",", 1)[0]) / 1000, tz=timezone.utc).date().month == month.month
+                ) + "\n"
+                for month in (jan, feb)
+            }
+        }
+        missing = {
+            (jan_day, int(datetime.combine(jan_day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000) + 23 * 3_600_000),
+            (feb_day, int(datetime.combine(feb_day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)),
+        }
+        routes = {}
+        monthly_specs = [
+            backfill.fetch.ObjectSpec("BTCUSDT", "markPriceKlines", "monthly", month, "1h", "primary_1h")
+            for month in (jan, feb)
+        ]
+        for spec in monthly_specs:
+            month_text = month_files["markPriceKlines"][spec.when]
+            kept = [
+                line for line in month_text.splitlines()
+                if (
+                    datetime.fromtimestamp(
+                        int(line.split(",", 1)[0]) / 1000, tz=timezone.utc
+                    ).date(),
+                    int(line.split(",", 1)[0]),
+                ) not in missing
+            ]
+            add_routes(routes, spec, make_zip("\n".join(kept) + "\n"))
+        daily_specs = [
+            price_daily_specs("markPriceKlines", jan_day),
+            price_daily_specs("markPriceKlines", feb_day),
+        ]
+        for spec in daily_specs:
+            daily_lines = [
+                line for line in combined_source.splitlines()
+                if spec.when <= datetime.fromtimestamp(int(line.split(",", 1)[0]) / 1000, tz=timezone.utc).date()
+                < spec.when + timedelta(days=1)
+            ]
+            add_routes(routes, spec, make_zip("\n".join(daily_lines) + "\n"))
+        clock = FakeClock()
+        now = datetime(2026, 12, 23, 3, 30, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as temp:
+            report = backfill.run_backfill(
+                temp, symbol="BTCUSDT", from_month="2023-01", to_month="2023-02",
+                transport=FakeTransport(routes), limits=tiny_limits(),
+                wall_clock=fixed_clock(now), monotonic_clock=clock,
+                sleeper=clock.sleep, discover_bounds=False, plan_override=tuple(monthly_specs),
+            )
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+        filled_dates = {
+            (item["dataset"], item["date"], item["status"])
+            for item in manifest["gap_fills"]
+        }
+        self.assertIn(("markPriceKlines", "2023-01-31", "FILLED_FROM_DAILY"), filled_dates)
+        self.assertIn(("markPriceKlines", "2023-02-01", "FILLED_FROM_DAILY"), filled_dates)
+        self.assertIn(daily_specs[0].key, {item["object_key"] for item in manifest["gap_fills"]})
+        self.assertIn(daily_specs[1].key, {item["object_key"] for item in manifest["gap_fills"]})
+
+    def test_gap_fill_csv_and_manifest_are_stable_across_independent_runs(self):
+        month, day = date(2023, 2, 1), date(2023, 2, 24)
+        missing_stamp = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+        excluded = {missing_stamp}
+        monthly = {"klines": make_zip(self._full_month_csv(month, exclusions=excluded))}
+        daily = {("klines", day): make_zip(self._daily_day_csv(month, day))}
+        outputs = []
+        fill_reports = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as temp:
+                report, _ = self._run_monthly(temp, month, monthly, daily)
+                store = fetch.OutputStore(temp)
+                rows_path = store.safe_path(backfill._relative("klines", "1h", "BTCUSDT"))
+                outputs.append(rows_path.read_bytes())
+                manifest = store.read_json(backfill.MANIFEST_PATH)
+                fill_reports.append(manifest["gap_fills"])
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(fill_reports[0], fill_reports[1])
+
+    def test_daily_fill_continuity_anomaly_is_reported_and_candidate_not_inserted(self):
+        month, day = date(2023, 2, 1), date(2023, 2, 13)
+        missing_stamp = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+        monthly = {"klines": make_zip(self._full_month_csv(month, exclusions={missing_stamp}))}
+        daily_lines = self._daily_day_csv(month, day).splitlines()
+        cells = daily_lines[0].split(",")
+        cells[1] = "1000000"
+        cells[2] = "1000001"
+        cells[3] = "999999"
+        cells[4] = "1000000"
+        daily_lines[0] = ",".join(cells)
+        with tempfile.TemporaryDirectory() as temp:
+            _, _ = self._run_monthly(
+                temp, month, monthly, {("klines", day): make_zip("\n".join(daily_lines) + "\n")},
+                tolerance=1.0,
+            )
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            rows = backfill._price_rows(store, "klines", "BTCUSDT")
+        self.assertTrue(manifest["gap_fill_anomalies"])
+        self.assertTrue(any(
+            item["code"] == "OPEN_CLOSE_CONTINUITY_ABOVE_TOLERANCE"
+            for item in manifest["gap_fill_anomalies"]
+        ))
+        self.assertNotIn(missing_stamp, {int(row["open_time"]) for row in rows})
+
+
+
+    def test_sample_arbitration_uses_daily_filled_source_instead_of_direct_only_buckets(self):
+        month, missing_day = date(2023, 2, 1), date(2023, 2, 13)
+        full_month = kline_csv(
+            datetime.combine(month, datetime.min.time(), tzinfo=timezone.utc), 28 * 24
+        )
+        missing_start = int(datetime.combine(
+            missing_day, datetime.min.time(), tzinfo=timezone.utc
+        ).timestamp() * 1000)
+        missing_times = set(range(missing_start, missing_start + 86_400_000, 3_600_000))
+        routes = {}
+        plan = []
+        for dataset in backfill.PRICE_FAMILIES:
+            monthly_spec = self._monthly_spec(dataset, month)
+            dataset_full_month = (
+                self._premium_month_csv(month)
+                if dataset == "premiumIndexKlines" else full_month
+            )
+            monthly_text = csv_without_open_times(dataset_full_month, missing_times)
+            add_routes(routes, monthly_spec, make_zip(monthly_text))
+            plan.append(monthly_spec)
+
+            parsed_full = core.parse_csv(dataset_full_month.encode(), dataset, "BTCUSDT")
+            for interval, millis in (("4h", 4 * 3_600_000), ("1d", 24 * 3_600_000)):
+                direct_spec = fetch.ObjectSpec(
+                    "BTCUSDT", dataset, "monthly", month, interval,
+                    f"direct_validation_{interval}",
+                )
+                aggregated, discarded = core.aggregate_ohlcv_1h(
+                    parsed_full.rows, millis, dataset
+                )
+                self.assertEqual(discarded, ())
+                add_routes(
+                    routes, direct_spec,
+                    make_zip(direct_aggregate_csv(aggregated, dataset)),
+                )
+                plan.append(direct_spec)
+
+            daily_spec = price_daily_specs(dataset, missing_day)
+            add_routes(
+                routes, daily_spec,
+                make_zip(
+                    self._premium_day_csv(month, missing_day)
+                    if dataset == "premiumIndexKlines"
+                    else self._daily_day_csv(month, missing_day)
+                ),
+            )
+
+        now = datetime(2026, 12, 23, 3, 30, tzinfo=timezone.utc)
+        clock = FakeClock()
+        with tempfile.TemporaryDirectory() as temp:
+            result = backfill.run_backfill(
+                temp, symbol="BTCUSDT", from_month="2023-02", to_month="2023-02",
+                transport=FakeTransport(routes), limits=tiny_limits(100),
+                wall_clock=fixed_clock(now), monotonic_clock=clock,
+                sleeper=clock.sleep, discover_bounds=False, plan_override=tuple(plan),
+            )
+            manifest = fetch.OutputStore(temp).read_json(backfill.MANIFEST_PATH)
+            detail = fetch.OutputStore(temp).read_json(backfill._arbitration_report_path("BTCUSDT"))
+            store = fetch.OutputStore(temp)
+            premium_4h_exists = store.safe_path(
+                backfill._relative("premiumIndexKlines", "4h", "BTCUSDT")
+            ).exists()
+            premium_1d_exists = store.safe_path(
+                backfill._relative("premiumIndexKlines", "1d", "BTCUSDT")
+            ).exists()
+
+        self.assertEqual(result["status"], "COMPLETE")
+        self.assertEqual(manifest["arbitration_sample"]["status"], "COMPLETE")
+        self.assertEqual(len(manifest["gap_fills"]), 4)
+        self.assertTrue(all(item["status"] == "FILLED_FROM_DAILY" for item in manifest["gap_fills"]))
+        premium_fill = next(
+            item for item in manifest["gap_fills"] if item["dataset"] == "premiumIndexKlines"
+        )
+        self.assertEqual(premium_fill["candles_added"], 24)
+        self.assertTrue(premium_4h_exists)
+        self.assertTrue(premium_1d_exists)
+        premium_validation = next(
+            item for item in detail["validation"] if item["dataset"] == "premiumIndexKlines"
+        )
+        self.assertFalse(any(
+            bucket.get("bucket_status") == "DIRECT_ONLY"
+            for bucket in premium_validation.get("bucket_results", [])
+        ))
+        for validation in detail["validation"]:
+            self.assertIn(validation["status"], {"PASS", "PASS_WITH_FLAGS"})
+            self.assertFalse(any(
+                bucket.get("bucket_status") == "DIRECT_ONLY"
+                for bucket in validation.get("bucket_results", [])
+            ), validation.get("dataset"))
 
 if __name__ == "__main__":
     unittest.main()
