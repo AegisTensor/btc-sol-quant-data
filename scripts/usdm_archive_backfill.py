@@ -975,7 +975,7 @@ def _refresh_dynamic_plan(
     store: fetch.OutputStore, checkpoint: dict[str, Any],
     plan: Sequence[fetch.ObjectSpec], objects: list[Any],
     pending: Sequence[Mapping[str, Any]], symbol: str, first: date, last: date,
-    sample: date | None,
+    sample: date | None, updated_at: datetime,
 ) -> None:
     checkpoint["plan"] = [_plan_item(spec) for spec in plan]
     checkpoint["objects"] = objects
@@ -988,7 +988,7 @@ def _refresh_dynamic_plan(
     checkpoint["plan_sha256"] = _sha(json.dumps(
         payload, sort_keys=True, separators=(",", ":")
     ).encode("utf-8"))
-    checkpoint["updated_at_utc"] = core.format_metadata_timestamp(datetime.now(timezone.utc))
+    checkpoint["updated_at_utc"] = core.format_metadata_timestamp(updated_at)
     store.write_json(CHECKPOINT_PATH, checkpoint)
 
 
@@ -997,6 +997,7 @@ def _schedule_daily_gap_fills(
     plan: list[fetch.ObjectSpec], objects: list[Any],
     checkpoint: dict[str, Any], pending: list[dict[str, Any]],
     now: datetime, symbol: str, first: date, last: date, sample: date | None,
+    metadata_now: datetime,
 ) -> bool:
     """Append publishable daily 1h objects for missing UTC candles in one monthly ZIP."""
     if (
@@ -1085,7 +1086,7 @@ def _schedule_daily_gap_fills(
     if changed:
         _refresh_dynamic_plan(
             store, checkpoint, plan, objects, pending,
-            symbol, first, last, sample,
+            symbol, first, last, sample, metadata_now,
         )
     return changed
 
@@ -1618,7 +1619,7 @@ def run_backfill(
             if isinstance(record, Mapping) and record.get("status") == "PRESENT_VERIFIED":
                 _schedule_daily_gap_fills(
                     spec, store, plan, objects, checkpoint, pending, now,
-                    symbol, first, last, sample,
+                    symbol, first, last, sample, wall_clock(),
                 )
 
     budget = fetch.RequestBudget(fetch_limits, clock=monotonic_clock, sleeper=sleeper)
@@ -1681,7 +1682,7 @@ def run_backfill(
             if enable_daily_gap_fill and spec.role == "primary_1h" and spec.period == "monthly":
                 _schedule_daily_gap_fills(
                     spec, store, plan, objects, checkpoint, pending, now,
-                    symbol, first, last, sample,
+                    symbol, first, last, sample, wall_clock(),
                 )
         run_status = "COMPLETE"
     except (
