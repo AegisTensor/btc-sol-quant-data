@@ -905,6 +905,7 @@ def _normalized_price_rows(
     )
     day_end_ms = day_start_ms + 86_400_000 if day_start_ms is not None else None
     rows: dict[int, dict[str, str]] = {}
+    conflicted_timestamps: set[int] = set()
     anomalies: list[dict[str, Any]] = []
     for row_index, raw in enumerate(parsed.rows):
         stamp = core.normalize_timestamp(raw["open_time"], "ms")
@@ -943,6 +944,8 @@ def _normalized_price_rows(
                 "taker_buy_quote_asset_volume": _csv_value(Decimal(str(raw["taker_buy_quote_asset_volume"]))),
                 "ignore": _csv_value(Decimal(str(raw["ignore"]))),
             })
+        if stamp in conflicted_timestamps:
+            continue
         previous = rows.get(stamp)
         if previous is not None and previous != row:
             anomalies.append({
@@ -950,6 +953,7 @@ def _normalized_price_rows(
                 "open_time_ms": stamp,
             })
             rows.pop(stamp, None)
+            conflicted_timestamps.add(stamp)
             continue
         if previous is None:
             rows[stamp] = row

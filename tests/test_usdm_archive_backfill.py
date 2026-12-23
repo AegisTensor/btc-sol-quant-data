@@ -989,7 +989,7 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         cells[2] = "1000001"
         cells[3] = "999999"
         cells[4] = "1000000"
-        daily_lines[1] = ",".join(cells)
+        daily_lines[0] = ",".join(cells)
         with tempfile.TemporaryDirectory() as temp:
             _, _ = self._run_monthly(
                 temp, month, monthly, {("klines", day): make_zip("\n".join(daily_lines) + "\n")},
