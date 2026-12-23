@@ -1119,6 +1119,7 @@ def _apply_daily_gap_fill(
 
     day_start_ms = int(datetime.combine(spec.when, time.min, tzinfo=timezone.utc).timestamp() * 1000)
     expected_day = set(range(day_start_ms, day_start_ms + 86_400_000, 3_600_000))
+    missing_targets = set(int(x) for x in entry.get("missing_open_times_ms", []))
     missing_daily = sorted(expected_day - set(daily_rows))
     extra_daily = sorted(set(daily_rows) - expected_day)
     missing_required = sorted(missing_targets - set(daily_rows))
