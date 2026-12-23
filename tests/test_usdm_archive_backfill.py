@@ -755,7 +755,7 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
 
     def _run_monthly(
         self, temp, month, monthly_payloads, daily_payloads, *,
-        tolerance=20.0, premium_abs_tolerance=backfill.DAILY_GAP_FILL_PREMIUM_ABS_TOLERANCE,
+        tolerance=2.0, premium_abs_tolerance=backfill.DAILY_GAP_FILL_PREMIUM_ABS_TOLERANCE,
     ):
         plan = tuple(self._monthly_spec(dataset, month) for dataset in monthly_payloads)
         routes = {}
