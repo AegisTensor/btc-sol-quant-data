@@ -697,7 +697,7 @@ def csv_without_open_times(text: str, excluded: set[int]) -> str:
             continue
         if timestamp not in excluded:
             rows.append(line)
-    return "\\n".join(rows) + "\\n"
+    return "\n".join(rows) + "\n"
 
 
 def price_daily_specs(dataset: str, day: date):
@@ -726,7 +726,7 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
             line for line in source.splitlines()
             if start_ms <= int(line.split(",", 1)[0]) < end_ms
         ]
-        return "\\n".join(lines) + "\\n"
+        return "\n".join(lines) + "\n"
 
     def _run_monthly(self, temp, month, monthly_payloads, daily_payloads, *, tolerance=20.0):
         plan = tuple(self._monthly_spec(dataset, month) for dataset in monthly_payloads)
@@ -822,7 +822,11 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         fill = manifest["gap_fills"][0]
         self.assertEqual(fill["status"], "DAILY_CHECKSUM_404")
         self.assertEqual(fill["candles_added"], 0)
-        self.assertEqual(manifest["known_gaps"][0]["status"], "DAILY_CHECKSUM_404")
+        known_gap = next(
+            item for item in manifest["known_gaps"]
+            if item.get("dataset") == dataset and item.get("date") == day.isoformat()
+        )
+        self.assertEqual(known_gap["status"], "DAILY_CHECKSUM_404")
         self.assertEqual(result["status"], "COMPLETE_WITH_ABSENCES")
         self.assertNotEqual(result["data_gate_usdm"]["status"], "BLOCKED")
 
@@ -847,7 +851,7 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
                 cells[4] = str(Decimal(cells[4]) + Decimal(100))
                 line = ",".join(cells)
             monthly_lines.append(line)
-        monthly = {"klines": make_zip("\\n".join(monthly_lines) + "\\n")}
+        monthly = {"klines": make_zip("\n".join(monthly_lines) + "\n")}
         daily = {("klines", day): make_zip(daily_text)}
         with tempfile.TemporaryDirectory() as temp:
             _, _ = self._run_monthly(temp, month, monthly, daily)
@@ -877,7 +881,7 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         daily_text = self._daily_day_csv(month, day)
         with tempfile.TemporaryDirectory() as temp:
             _, _ = self._run_monthly(
-                temp, month, {"klines": make_zip("\\n".join(monthly_lines) + "\\n")},
+                temp, month, {"klines": make_zip("\n".join(monthly_lines) + "\n")},
                 {("klines", day): make_zip(daily_text)},
             )
             store = fetch.OutputStore(temp)
@@ -897,10 +901,10 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         )
         month_files = {
             "markPriceKlines": {
-                month: "\\n".join(
+                month: "\n".join(
                     line for line in combined_source.splitlines()
                     if datetime.fromtimestamp(int(line.split(",", 1)[0]) / 1000, tz=timezone.utc).date().month == month.month
-                ) + "\\n"
+                ) + "\n"
                 for month in (jan, feb)
             }
         }
@@ -917,9 +921,14 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
             month_text = month_files["markPriceKlines"][spec.when]
             kept = [
                 line for line in month_text.splitlines()
-                if (spec.when, int(line.split(",", 1)[0])) not in missing
+                if (
+                    datetime.fromtimestamp(
+                        int(line.split(",", 1)[0]) / 1000, tz=timezone.utc
+                    ).date(),
+                    int(line.split(",", 1)[0]),
+                ) not in missing
             ]
-            add_routes(routes, spec, make_zip("\\n".join(kept) + "\\n"))
+            add_routes(routes, spec, make_zip("\n".join(kept) + "\n"))
         daily_specs = [
             price_daily_specs("markPriceKlines", jan_day),
             price_daily_specs("markPriceKlines", feb_day),
@@ -930,7 +939,7 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
                 if spec.when <= datetime.fromtimestamp(int(line.split(",", 1)[0]) / 1000, tz=timezone.utc).date()
                 < spec.when + timedelta(days=1)
             ]
-            add_routes(routes, spec, make_zip("\\n".join(daily_lines) + "\\n"))
+            add_routes(routes, spec, make_zip("\n".join(daily_lines) + "\n"))
         clock = FakeClock()
         now = datetime(2026, 12, 23, 3, 30, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as temp:
@@ -983,7 +992,7 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         daily_lines[1] = ",".join(cells)
         with tempfile.TemporaryDirectory() as temp:
             _, _ = self._run_monthly(
-                temp, month, monthly, {("klines", day): make_zip("\\n".join(daily_lines) + "\\n")},
+                temp, month, monthly, {("klines", day): make_zip("\n".join(daily_lines) + "\n")},
                 tolerance=1.0,
             )
             store = fetch.OutputStore(temp)
