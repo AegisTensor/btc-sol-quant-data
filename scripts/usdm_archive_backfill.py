@@ -418,7 +418,7 @@ def _probe(
     if spec.key in cache:
         return cache[spec.key]
     response = client.get(spec.checksum_url, max_bytes=fetch.CHECKSUM_MAX_BYTES)
-    observed_at = wall_clock().astimezone(timezone.utc).isoformat()
+    observed_at = core.format_metadata_timestamp(wall_clock())
     if response.status == 404:
         result = {"http_status": 404, "status": "ABSENT_404", "checksum_expected_sha256": None}
     elif response.status == 200:
@@ -595,7 +595,7 @@ def _fetch_verified(
         "checksum_expected_sha256": expected,
         "source_zip_sha256": observed, "checksum_verified": True,
         "zip_bytes": len(response.body),
-        "downloaded_at_utc": wall_clock().astimezone(timezone.utc).isoformat(),
+        "downloaded_at_utc": core.format_metadata_timestamp(wall_clock()),
         "csv_member": member, "csv_bytes": len(csv_payload),
         "parser_version": "usdm_archive_core/1",
         **diagnostics,
@@ -1123,6 +1123,9 @@ def _gate_markdown(gate: Mapping[str, Any], coverage: Mapping[str, Any]) -> byte
     lines.extend([f"- {x}" for x in gate.get("errors", [])] or ["- Ninguno"])
     lines.extend(["", "## Advertencias"])
     lines.extend([f"- {x}" for x in gate.get("warnings", [])] or ["- Ninguna"])
+    lines.extend(["", "## Semántica de estados"])
+    for state, description in gate.get("status_descriptions", {}).items():
+        lines.append(f"- **{state}**: {description}")
     lines.extend(["", "## Fechas observadas"])
     for dataset, item in sorted(coverage.items()):
         lines.append(
@@ -1217,7 +1220,7 @@ def run_backfill(
             "pending_publication": pending, "sample_month": sample.isoformat() if sample else None,
             "cursor": 0, "objects": [None for _ in plan],
             "boundary_discovery": None,
-            "created_at_utc": now.isoformat(), "updated_at_utc": now.isoformat(),
+            "created_at_utc": core.format_metadata_timestamp(now), "updated_at_utc": core.format_metadata_timestamp(now),
         }
     if len(checkpoint.get("objects", [])) != len(plan):
         raise BackfillPlanError("checkpoint object count differs from plan")
@@ -1244,7 +1247,7 @@ def run_backfill(
                 probe_cache=cache, probes=probes,
             )
             checkpoint["boundary_discovery"] = _compact_boundary(boundary)
-            checkpoint["updated_at_utc"] = wall_clock().astimezone(timezone.utc).isoformat()
+            checkpoint["updated_at_utc"] = core.format_metadata_timestamp(wall_clock())
             store.write_json(CHECKPOINT_PATH, checkpoint)
 
         objects = checkpoint["objects"]
@@ -1262,9 +1265,9 @@ def run_backfill(
             objects[index] = _compact_object_record(spec, record)
             checkpoint["cursor"] = index + 1
             checkpoint["objects"] = objects
-            checkpoint["updated_at_utc"] = wall_clock().astimezone(timezone.utc).isoformat()
+            checkpoint["updated_at_utc"] = core.format_metadata_timestamp(wall_clock())
             checkpoint["execution"] = {
-                "started_at_utc": started.isoformat(), "requests_used": budget.request_count,
+                "started_at_utc": core.format_metadata_timestamp(started), "requests_used": budget.request_count,
                 "bytes_downloaded": bytes_downloaded,
                 "configured_max_requests": limits.max_requests,
                 "configured_deadline_seconds": limits.deadline_seconds,
@@ -1279,11 +1282,11 @@ def run_backfill(
     ) as exc:
         run_status = "HALTED"
         stop_reason = f"{type(exc).__name__}: {exc}"
-        checkpoint["updated_at_utc"] = wall_clock().astimezone(timezone.utc).isoformat()
+        checkpoint["updated_at_utc"] = core.format_metadata_timestamp(wall_clock())
         checkpoint["last_stop_reason"] = stop_reason
         checkpoint["last_execution"] = {
-            "started_at_utc": started.isoformat(),
-            "finished_at_utc": wall_clock().astimezone(timezone.utc).isoformat(),
+            "started_at_utc": core.format_metadata_timestamp(started),
+            "finished_at_utc": core.format_metadata_timestamp(wall_clock()),
             "requests_used": budget.request_count, "bytes_downloaded": bytes_downloaded,
         }
         store.write_json(CHECKPOINT_PATH, checkpoint)
@@ -1307,7 +1310,7 @@ def run_backfill(
     arbitration = _arbitrate_sample(store, symbol, sample, plan, checkpoint["objects"])
     outputs = _outputs_manifest(store)
     coverage = _family_coverage(plan, checkpoint["objects"])
-    generated = wall_clock().astimezone(timezone.utc).isoformat()
+    generated = core.format_metadata_timestamp(wall_clock())
     series = _gate_series(outputs, checkpoint["objects"], gaps, plan)
     source_records = [dict(x) for x in checkpoint["objects"] if isinstance(x, Mapping)]
     anomalies = {
@@ -1399,7 +1402,7 @@ def run_backfill(
     store.write_json(GATE_JSON_PATH, gate)
     store.write_bytes(GATE_MD_PATH, _gate_markdown(gate, coverage))
 
-    finished = wall_clock().astimezone(timezone.utc).isoformat()
+    finished = core.format_metadata_timestamp(wall_clock())
     if run_status == "COMPLETE" and any(
         isinstance(x, Mapping) and x.get("status") == "ABSENT_CONFIRMED"
         for x in checkpoint["objects"]
@@ -1407,7 +1410,7 @@ def run_backfill(
         run_status = "COMPLETE_WITH_ABSENCES"
     checkpoint["updated_at_utc"] = finished
     checkpoint["last_execution"] = {
-        "started_at_utc": started.isoformat(), "finished_at_utc": finished,
+        "started_at_utc": core.format_metadata_timestamp(started), "finished_at_utc": finished,
         "requests_used": budget.request_count, "bytes_downloaded": bytes_downloaded,
         "status": run_status, "stop_reason": stop_reason,
     }
@@ -1433,7 +1436,7 @@ def run_backfill(
         "status": run_status, "symbol": symbol,
         "from": first.strftime("%Y-%m"), "to": last.strftime("%Y-%m"),
         "sample_month": sample.strftime("%Y-%m") if sample else None,
-        "started_at_utc": started.isoformat(), "finished_at_utc": finished,
+        "started_at_utc": core.format_metadata_timestamp(started), "finished_at_utc": finished,
         "requests_used": budget.request_count, "bytes_downloaded_this_execution": bytes_downloaded,
         "objects_in_plan": len(plan),
         "objects_verified_total": sum(

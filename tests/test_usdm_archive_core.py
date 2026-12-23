@@ -89,6 +89,14 @@ class TimestampTests(unittest.TestCase):
         self.assertEqual(core.normalize_timestamp("2019-01-01T00:00:00Z"), 1546300800000)
         self.assertEqual(core.normalize_timestamp("2100-01-01T00:00:00Z"), 4102444800000)
 
+    def test_metadata_clock_formatter_emits_milliseconds_without_relaxing_data_precision(self):
+        value = datetime(2026, 12, 23, 2, 34, 14, 851621, tzinfo=timezone.utc)
+        formatted = core.format_metadata_timestamp(value)
+        self.assertEqual(formatted, "2026-12-23T02:34:14.851+00:00")
+        self.assertEqual(core.normalize_timestamp(formatted), 1797993254851)
+        with self.assertRaises(ValueError):
+            core.normalize_timestamp("2026-12-23T02:34:14.851621+00:00")
+
     def test_rejects_sub_millisecond_iso_precision(self):
         for value in (
             "2024-01-01T00:00:00.000001Z",
@@ -552,12 +560,64 @@ class ManifestGateTests(unittest.TestCase):
         }
 
     def test_current_gate(self):
+        manifest = self.base()
+        manifest["requested_range"] = {"from": "2026-11", "to": "2026-11"}
         now = datetime(2026, 12, 18, 1, tzinfo=timezone.utc)
-        self.assertEqual(core.validate_manifest(self.base(), now)["status"], "CURRENT")
+        self.assertEqual(core.validate_manifest(manifest, now)["status"], "CURRENT")
 
     def test_stale_gate_compares_last_data_to_evaluation_clock(self):
+        manifest = self.base()
+        manifest["requested_range"] = {"from": "2026-11", "to": "2026-11"}
         now = datetime(2026, 12, 18, 5, tzinfo=timezone.utc)
-        self.assertEqual(core.validate_manifest(self.base(), now)["status"], "STALE")
+        result = core.validate_manifest(manifest, now)
+        self.assertTrue(result["range_reaches_latest_publishable_month"])
+        self.assertEqual(result["status"], "STALE")
+
+    def test_missing_range_does_not_claim_stale_without_freshness_scope(self):
+        manifest = self.base()
+        now = datetime(2026, 12, 18, 5, tzinfo=timezone.utc)
+        result = core.validate_manifest(manifest, now)
+        self.assertFalse(result["range_reaches_latest_publishable_month"])
+        self.assertEqual(result["status"], "DEGRADED")
+        self.assertIn(
+            "staleness_not_classified_without_range_reaching_latest_publishable_month",
+            result["warnings"],
+        )
+
+    def test_historical_range_is_not_stale_and_retains_classified_gap_warnings(self):
+        manifest = self.base()
+        manifest["requested_range"] = {"from": "2023-01", "to": "2023-03"}
+        manifest["series"][0]["last_closed_timestamp_ms"] = int(
+            datetime(2023, 3, 31, 23, tzinfo=timezone.utc).timestamp() * 1000
+        )
+        manifest["series"][0]["status"] = "DEGRADED"
+        manifest["series"][0]["known_gap_count"] = 2
+        now = datetime(2026, 12, 23, 2, 34, 14, 851621, tzinfo=timezone.utc)
+        result = core.validate_manifest(manifest, now)
+        self.assertEqual(result["status"], "HISTORICAL_RANGE_COMPLETE")
+        self.assertFalse(result["errors"])
+        self.assertEqual(result["latest_publishable_month"], "2026-11")
+        self.assertTrue(result["is_historical_range"])
+        self.assertTrue(any(
+            item.startswith("historical_range_ends_before_latest_publishable_month:")
+            for item in result["warnings"]
+        ))
+        self.assertIn("historical_range_age_is_not_a_staleness_failure", result["warnings"])
+        self.assertIn("historical_range_series_0_degraded", result["warnings"])
+        self.assertIn("historical_range_series_0_known_gaps:2", result["warnings"])
+        self.assertIn("HISTORICAL_RANGE_COMPLETE", result["status_descriptions"])
+
+    def test_stale_still_applies_when_range_reaches_latest_publishable_month(self):
+        manifest = self.base()
+        manifest["requested_range"] = {"from": "2023-01", "to": "2026-11"}
+        manifest["series"][0]["last_closed_timestamp_ms"] = int(
+            datetime(2023, 3, 31, 23, tzinfo=timezone.utc).timestamp() * 1000
+        )
+        now = datetime(2026, 12, 23, 2, 34, 14, 851621, tzinfo=timezone.utc)
+        result = core.validate_manifest(manifest, now)
+        self.assertEqual(result["latest_publishable_month"], "2026-11")
+        self.assertFalse(result["is_historical_range"])
+        self.assertEqual(result["status"], "STALE")
 
     def test_degraded_gate_for_partial_pending_or_low_coverage(self):
         manifest = self.base()
@@ -602,6 +662,7 @@ class ManifestGateTests(unittest.TestCase):
             "sum_open_interest": "FULL",
             "count_toptrader_long_short_ratio": "UNAVAILABLE",
         }
+        manifest["requested_range"] = {"from": "2026-11", "to": "2026-11"}
         result = core.validate_manifest(
             manifest, datetime(2026, 12, 18, 1, tzinfo=timezone.utc)
         )
