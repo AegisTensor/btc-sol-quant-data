@@ -400,7 +400,7 @@ class BackfillExecutionTests(unittest.TestCase):
             gate["evaluated_at_utc"],
         ]
         for value in metadata_timestamps:
-            self.assertRegex(value, r"\\.\\d{3}\\+00:00$")
+            self.assertRegex(value, r"\.\d{3}\+00:00$")
             self.assertEqual(core.normalize_timestamp(value) % 1000, 0)
         self.assertEqual(manifest["generated_at_utc"], "2026-12-23T02:34:14.851+00:00")
         self.assertEqual(result["requests_used"], 3)

@@ -98,7 +98,7 @@ def _last_publishable_month(now_utc: datetime) -> date | None:
 
 
 def _parse_requested_month(value: Any) -> date:
-    if not isinstance(value, str) or re.fullmatch(r"\\d{4}-\\d{2}", value) is None:
+    if not isinstance(value, str) or re.fullmatch(r"\d{4}-\d{2}", value) is None:
         raise ValueError("expected YYYY-MM")
     year, month = map(int, value.split("-"))
     if not 1 <= month <= 12:
