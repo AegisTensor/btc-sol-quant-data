@@ -718,6 +718,16 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         source = kline_csv(start, count)
         return csv_without_open_times(source, set(exclusions))
 
+    def _daily_day_csv(self, month, day):
+        source = self._full_month_csv(month)
+        start_ms = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+        end_ms = start_ms + 86_400_000
+        lines = [
+            line for line in source.splitlines()
+            if start_ms <= int(line.split(",", 1)[0]) < end_ms
+        ]
+        return "\\n".join(lines) + "\\n"
+
     def _run_monthly(self, temp, month, monthly_payloads, daily_payloads, *, tolerance=20.0):
         plan = tuple(self._monthly_spec(dataset, month) for dataset in monthly_payloads)
         routes = {}
@@ -748,24 +758,23 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         )
         return report, transport
 
-    def test_full_missing_day_uses_daily_zip_for_mark_index_and_premium(self):
+    def test_daily_checksum_archives_for_mark_index_premium_on_feb13_and_feb24(self):
         month = date(2023, 2, 1)
-        day = date(2023, 2, 13)
+        days = (date(2023, 2, 13), date(2023, 2, 24))
         datasets = ("markPriceKlines", "indexPriceKlines", "premiumIndexKlines")
-        exclusions = set(range(
-            int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000),
-            int(datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000),
-            3_600_000,
-        ))
+        missing = set()
+        for day in days:
+            first = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+            missing.add(first)
+            if day.day == 13:
+                missing.update(first + hour * 3_600_000 for hour in range(1, 24))
         monthly = {
-            dataset: make_zip(self._full_month_csv(month, dataset=dataset, exclusions=exclusions))
+            dataset: make_zip(self._full_month_csv(month, dataset=dataset, exclusions=missing))
             for dataset in datasets
         }
         daily = {
-            (dataset, day): make_zip(kline_csv(
-                datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc), 24
-            ))
-            for dataset in datasets
+            (dataset, day): make_zip(self._daily_day_csv(month, day))
+            for dataset in datasets for day in days
         }
         with tempfile.TemporaryDirectory() as temp:
             result, transport = self._run_monthly(temp, month, monthly, daily)
@@ -775,26 +784,31 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
                 dataset: backfill._price_rows(store, dataset, "BTCUSDT")
                 for dataset in datasets
             }
+        self.assertEqual(len(manifest["gap_fills"]), 6)
         for dataset in datasets:
             self.assertEqual(len(outputs[dataset]), 28 * 24)
-            record = next(x for x in manifest["gap_fills"] if x["dataset"] == dataset)
-            self.assertEqual(record["status"], "FILLED_FROM_DAILY")
-            self.assertEqual(record["candles_added"], 24)
-            self.assertEqual(record["family"], backfill.PRICE_OUTPUT_DIRS[dataset])
-            self.assertEqual(record["date"], "2023-02-13")
-            self.assertEqual(len(record["source_zip_sha256"]), 64)
-            self.assertEqual(record["object_key"], price_daily_specs(dataset, day).key)
-            known = next(x for x in manifest["known_gaps"]
-                         if x.get("dataset") == dataset and x.get("date") == "2023-02-13")
-            self.assertEqual(known["status"], "FILLED_FROM_DAILY")
-        expected_urls = {
-            url for dataset in datasets
-            for url in (
-                price_daily_specs(dataset, day).checksum_url,
-                price_daily_specs(dataset, day).url,
-            )
+            for day in days:
+                record = next(
+                    x for x in manifest["gap_fills"]
+                    if x["dataset"] == dataset and x["date"] == day.isoformat()
+                )
+                self.assertEqual(record["status"], "FILLED_FROM_DAILY")
+                self.assertEqual(record["family"], backfill.PRICE_OUTPUT_DIRS[dataset])
+                self.assertEqual(len(record["source_zip_sha256"]), 64)
+                self.assertEqual(record["object_key"], price_daily_specs(dataset, day).key)
+                expected_added = 24 if day.day == 13 else 1
+                self.assertEqual(record["candles_added"], expected_added)
+                known = next(x for x in manifest["known_gaps"]
+                             if x.get("dataset") == dataset and x.get("date") == day.isoformat())
+                self.assertEqual(known["status"], "FILLED_FROM_DAILY")
+        daily_checksum_urls = {
+            call["url"] for call in transport.calls if call["url"].endswith(".zip.CHECKSUM")
         }
-        self.assertTrue(expected_urls.issubset({x["url"] for x in transport.calls}))
+        expected_checksum_urls = {
+            price_daily_specs(dataset, day).checksum_url
+            for dataset in datasets for day in days
+        }
+        self.assertEqual(len(daily_checksum_urls.intersection(expected_checksum_urls)), 6)
         self.assertEqual(result["status"], "COMPLETE")
 
     def test_daily_checksum_404_preserves_known_gap_without_blocking(self):
@@ -816,7 +830,7 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         month, day = date(2023, 2, 1), date(2023, 2, 13)
         start = datetime.combine(month, datetime.min.time(), tzinfo=timezone.utc)
         all_rows = kline_csv(start, 28 * 24).splitlines()
-        daily_text = kline_csv(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc), 24)
+        daily_text = self._daily_day_csv(month, day)
         daily_lines = daily_text.splitlines()
         conflicted_stamp = int(daily_lines[0].split(",", 1)[0])
         missing_stamp = int(daily_lines[-1].split(",", 1)[0])
@@ -860,7 +874,7 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         monthly_lines = [
             line for line in monthly_lines if int(line.split(",", 1)[0]) != missing_stamp
         ]
-        daily_text = kline_csv(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc), 24)
+        daily_text = self._daily_day_csv(month, day)
         with tempfile.TemporaryDirectory() as temp:
             _, _ = self._run_monthly(
                 temp, month, {"klines": make_zip("\\n".join(monthly_lines) + "\\n")},
@@ -878,10 +892,16 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
     def test_fill_across_month_boundary_uses_daily_keys_for_each_utc_date(self):
         jan, feb = date(2023, 1, 1), date(2023, 2, 1)
         jan_day, feb_day = date(2023, 1, 31), date(2023, 2, 1)
+        combined_source = kline_csv(
+            datetime.combine(jan, datetime.min.time(), tzinfo=timezone.utc), 59 * 24
+        )
         month_files = {
             "markPriceKlines": {
-                jan: kline_csv(datetime.combine(jan, datetime.min.time(), tzinfo=timezone.utc), 31 * 24),
-                feb: kline_csv(datetime.combine(feb, datetime.min.time(), tzinfo=timezone.utc), 28 * 24),
+                month: "\\n".join(
+                    line for line in combined_source.splitlines()
+                    if datetime.fromtimestamp(int(line.split(",", 1)[0]) / 1000, tz=timezone.utc).date().month == month.month
+                ) + "\\n"
+                for month in (jan, feb)
             }
         }
         missing = {
@@ -905,9 +925,12 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
             price_daily_specs("markPriceKlines", feb_day),
         ]
         for spec in daily_specs:
-            add_routes(routes, spec, make_zip(kline_csv(
-                datetime.combine(spec.when, datetime.min.time(), tzinfo=timezone.utc), 24
-            )))
+            daily_lines = [
+                line for line in combined_source.splitlines()
+                if spec.when <= datetime.fromtimestamp(int(line.split(",", 1)[0]) / 1000, tz=timezone.utc).date()
+                < spec.when + timedelta(days=1)
+            ]
+            add_routes(routes, spec, make_zip("\\n".join(daily_lines) + "\\n"))
         clock = FakeClock()
         now = datetime(2026, 12, 23, 3, 30, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as temp:
@@ -933,9 +956,7 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         missing_stamp = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
         excluded = {missing_stamp}
         monthly = {"klines": make_zip(self._full_month_csv(month, exclusions=excluded))}
-        daily = {("klines", day): make_zip(kline_csv(
-            datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc), 24
-        ))}
+        daily = {("klines", day): make_zip(self._daily_day_csv(month, day))}
         outputs = []
         fill_reports = []
         for _ in range(2):
@@ -953,10 +974,8 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         month, day = date(2023, 2, 1), date(2023, 2, 13)
         missing_stamp = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
         monthly = {"klines": make_zip(self._full_month_csv(month, exclusions={missing_stamp}))}
-        daily_lines = kline_csv(
-            datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc), 24
-        ).splitlines()
-        cells = daily_lines[1].split(",")
+        daily_lines = self._daily_day_csv(month, day).splitlines()
+        cells = daily_lines[0].split(",")
         cells[1] = "1000000"
         cells[2] = "1000001"
         cells[3] = "999999"
