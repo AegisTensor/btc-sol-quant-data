@@ -564,8 +564,23 @@ class ManifestGateTests(unittest.TestCase):
         self.assertEqual(core.validate_manifest(self.base(), now)["status"], "CURRENT")
 
     def test_stale_gate_compares_last_data_to_evaluation_clock(self):
+        manifest = self.base()
+        manifest["requested_range"] = {"from": "2026-11", "to": "2026-11"}
         now = datetime(2026, 12, 18, 5, tzinfo=timezone.utc)
-        self.assertEqual(core.validate_manifest(self.base(), now)["status"], "STALE")
+        result = core.validate_manifest(manifest, now)
+        self.assertTrue(result["range_reaches_latest_publishable_month"])
+        self.assertEqual(result["status"], "STALE")
+
+    def test_missing_range_does_not_claim_stale_without_freshness_scope(self):
+        manifest = self.base()
+        now = datetime(2026, 12, 18, 5, tzinfo=timezone.utc)
+        result = core.validate_manifest(manifest, now)
+        self.assertFalse(result["range_reaches_latest_publishable_month"])
+        self.assertEqual(result["status"], "DEGRADED")
+        self.assertIn(
+            "staleness_not_classified_without_range_reaching_latest_publishable_month",
+            result["warnings"],
+        )
 
     def test_historical_range_is_not_stale_and_retains_classified_gap_warnings(self):
         manifest = self.base()

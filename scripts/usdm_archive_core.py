@@ -659,6 +659,11 @@ def validate_manifest(
         and latest_publishable_month is not None
         and requested_to < latest_publishable_month
     )
+    range_reaches_latest_publishable_month = (
+        requested_to is not None
+        and latest_publishable_month is not None
+        and requested_to >= latest_publishable_month
+    )
     if is_historical_range:
         warnings.append(
             "historical_range_ends_before_latest_publishable_month:"
@@ -757,8 +762,13 @@ def validate_manifest(
                 known_gap_count = item.get("known_gap_count")
                 if known_gap_count:
                     warnings.append(f"historical_range_series_{index}_known_gaps:{known_gap_count}")
-        elif exceeds_max_age:
+        elif exceeds_max_age and range_reaches_latest_publishable_month:
             status = "STALE"
+        elif exceeds_max_age:
+            status = "DEGRADED"
+            warnings.append(
+                "staleness_not_classified_without_range_reaching_latest_publishable_month"
+            )
         elif any(
             item.get("status") in {"PARTIAL", "DEGRADED", "PENDING_PUBLICATION", "ABSENT_CONFIRMED"}
             for item in series if isinstance(item, Mapping)
@@ -779,6 +789,7 @@ def validate_manifest(
             latest_publishable_month.strftime("%Y-%m") if latest_publishable_month else None
         ),
         "is_historical_range": is_historical_range,
+        "range_reaches_latest_publishable_month": range_reaches_latest_publishable_month,
         "status_descriptions": dict(GATE_STATUS_DESCRIPTIONS),
     }
 
