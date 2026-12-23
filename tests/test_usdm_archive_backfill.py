@@ -9,6 +9,7 @@ import threading
 import unittest
 import zipfile
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -1006,6 +1007,68 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         self.assertNotIn(missing_stamp, {int(row["open_time"]) for row in rows})
 
 
+
+    def test_sample_arbitration_uses_daily_filled_source_instead_of_direct_only_buckets(self):
+        month, missing_day = date(2023, 2, 1), date(2023, 2, 13)
+        full_month = kline_csv(
+            datetime.combine(month, datetime.min.time(), tzinfo=timezone.utc), 28 * 24
+        )
+        missing_start = int(datetime.combine(
+            missing_day, datetime.min.time(), tzinfo=timezone.utc
+        ).timestamp() * 1000)
+        missing_times = set(range(missing_start, missing_start + 86_400_000, 3_600_000))
+        routes = {}
+        plan = []
+        for dataset in backfill.PRICE_FAMILIES:
+            monthly_spec = self._monthly_spec(dataset, month)
+            monthly_text = csv_without_open_times(full_month, missing_times)
+            add_routes(routes, monthly_spec, make_zip(monthly_text))
+            plan.append(monthly_spec)
+
+            parsed_full = core.parse_csv(full_month.encode(), dataset, "BTCUSDT")
+            for interval, millis in (("4h", 4 * 3_600_000), ("1d", 24 * 3_600_000)):
+                direct_spec = fetch.ObjectSpec(
+                    "BTCUSDT", dataset, "monthly", month, interval,
+                    f"direct_validation_{interval}",
+                )
+                aggregated, discarded = core.aggregate_ohlcv_1h(
+                    parsed_full.rows, millis, dataset
+                )
+                self.assertEqual(discarded, ())
+                add_routes(
+                    routes, direct_spec,
+                    make_zip(direct_aggregate_csv(aggregated, dataset)),
+                )
+                plan.append(direct_spec)
+
+            daily_spec = price_daily_specs(dataset, missing_day)
+            add_routes(
+                routes, daily_spec,
+                make_zip(self._daily_day_csv(month, missing_day)),
+            )
+
+        now = datetime(2026, 12, 23, 3, 30, tzinfo=timezone.utc)
+        clock = FakeClock()
+        with tempfile.TemporaryDirectory() as temp:
+            result = backfill.run_backfill(
+                temp, symbol="BTCUSDT", from_month="2023-02", to_month="2023-02",
+                transport=FakeTransport(routes), limits=tiny_limits(100),
+                wall_clock=fixed_clock(now), monotonic_clock=clock,
+                sleeper=clock.sleep, discover_bounds=False, plan_override=tuple(plan),
+            )
+            manifest = fetch.OutputStore(temp).read_json(backfill.MANIFEST_PATH)
+            detail = fetch.OutputStore(temp).read_json(backfill._arbitration_report_path("BTCUSDT"))
+
+        self.assertEqual(result["status"], "COMPLETE")
+        self.assertEqual(manifest["arbitration_sample"]["status"], "COMPLETE")
+        self.assertEqual(len(manifest["gap_fills"]), 4)
+        self.assertTrue(all(item["status"] == "FILLED_FROM_DAILY" for item in manifest["gap_fills"]))
+        for validation in detail["validation"]:
+            self.assertIn(validation["status"], {"PASS", "PASS_WITH_FLAGS"})
+            self.assertFalse(any(
+                bucket.get("bucket_status") == "DIRECT_ONLY"
+                for bucket in validation.get("bucket_results", [])
+            ), validation.get("dataset"))
 
 if __name__ == "__main__":
     unittest.main()
