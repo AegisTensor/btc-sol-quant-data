@@ -59,7 +59,7 @@ MONTHLY_PUBLICATION_MARGIN_HOURS = 24
 GATE_STATUS_DESCRIPTIONS = {
     "CURRENT": "El rango solicitado alcanza el último mes publicable y los datos pasan el control de frescura y calidad.",
     "STALE": "El rango solicitado alcanza el último mes publicable, pero la serie supera la antigüedad máxima configurada.",
-    "DEGRADED": "El rango no está bloqueado, pero presenta datos parciales, pendientes o problemas de cobertura advertidos.",
+    "DEGRADED": "El rango no está bloqueado, pero presenta datos parciales, pendientes, problemas de cobertura o un alcance de frescura insuficiente.",
     "HISTORICAL_RANGE_COMPLETE": "El rango termina antes del último mes publicable; su antigüedad frente al reloj actual no lo convierte en STALE. Los huecos clasificados permanecen como advertencias.",
     "BLOCKED": "Hay errores de integridad, esquema, universo, timestamps o huecos no clasificados que impiden validar la serie.",
 }
@@ -762,13 +762,15 @@ def validate_manifest(
                 known_gap_count = item.get("known_gap_count")
                 if known_gap_count:
                     warnings.append(f"historical_range_series_{index}_known_gaps:{known_gap_count}")
-        elif exceeds_max_age and range_reaches_latest_publishable_month:
-            status = "STALE"
-        elif exceeds_max_age:
+        elif not range_reaches_latest_publishable_month:
             status = "DEGRADED"
-            warnings.append(
-                "staleness_not_classified_without_range_reaching_latest_publishable_month"
-            )
+            warnings.append("requested_range_missing_or_does_not_reach_latest_publishable_month")
+            if exceeds_max_age:
+                warnings.append(
+                    "staleness_not_classified_without_range_reaching_latest_publishable_month"
+                )
+        elif exceeds_max_age:
+            status = "STALE"
         elif any(
             item.get("status") in {"PARTIAL", "DEGRADED", "PENDING_PUBLICATION", "ABSENT_CONFIRMED"}
             for item in series if isinstance(item, Mapping)

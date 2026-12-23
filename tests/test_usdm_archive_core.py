@@ -560,8 +560,10 @@ class ManifestGateTests(unittest.TestCase):
         }
 
     def test_current_gate(self):
+        manifest = self.base()
+        manifest["requested_range"] = {"from": "2026-11", "to": "2026-11"}
         now = datetime(2026, 12, 18, 1, tzinfo=timezone.utc)
-        self.assertEqual(core.validate_manifest(self.base(), now)["status"], "CURRENT")
+        self.assertEqual(core.validate_manifest(manifest, now)["status"], "CURRENT")
 
     def test_stale_gate_compares_last_data_to_evaluation_clock(self):
         manifest = self.base()
@@ -660,6 +662,7 @@ class ManifestGateTests(unittest.TestCase):
             "sum_open_interest": "FULL",
             "count_toptrader_long_short_ratio": "UNAVAILABLE",
         }
+        manifest["requested_range"] = {"from": "2026-11", "to": "2026-11"}
         result = core.validate_manifest(
             manifest, datetime(2026, 12, 18, 1, tzinfo=timezone.utc)
         )
