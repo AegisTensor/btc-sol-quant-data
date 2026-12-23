@@ -827,7 +827,7 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             _, _ = self._run_monthly(
                 temp, month, monthly,
-                {("klines", day): make_zip("\\n".join(daily_rows) + "\\n")},
+                {("klines", day): make_zip("\n".join(daily_rows) + "\n")},
             )
             manifest = fetch.OutputStore(temp).read_json(backfill.MANIFEST_PATH)
             rows = backfill._price_rows(fetch.OutputStore(temp), "klines", "BTCUSDT")
