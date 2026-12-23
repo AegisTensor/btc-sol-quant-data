@@ -347,6 +347,68 @@ class BackfillExecutionTests(unittest.TestCase):
 
 
 
+    def test_microsecond_clock_metadata_and_historical_gate_end_to_end(self):
+        present = self._price_spec()
+        absent = fetch.ObjectSpec(
+            "BTCUSDT", "markPriceKlines", "monthly", date(2023, 1, 1), "1h", "primary_1h"
+        )
+        routes = {}
+        add_routes(
+            routes, present,
+            make_zip(kline_csv(datetime(2023, 1, 1, tzinfo=timezone.utc))),
+        )
+        routes[absent.checksum_url] = fetch.HTTPResponse(404, {}, b"")
+        transport = FakeTransport(routes)
+        now = datetime(2026, 12, 23, 2, 34, 14, 851621, tzinfo=timezone.utc)
+        clock = FakeClock()
+
+        with tempfile.TemporaryDirectory() as temp:
+            result = backfill.run_backfill(
+                temp, symbol="BTCUSDT", from_month="2023-01", to_month="2023-03",
+                transport=transport, limits=tiny_limits(),
+                wall_clock=fixed_clock(now), monotonic_clock=clock,
+                sleeper=clock.sleep, discover_bounds=False,
+                plan_override=(present, absent),
+            )
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            checkpoint = store.read_json(backfill.CHECKPOINT_PATH)
+            gate = store.read_json(backfill.GATE_JSON_PATH)
+
+        self.assertEqual(result["status"], "COMPLETE_WITH_ABSENCES")
+        self.assertEqual(gate["status"], "HISTORICAL_RANGE_COMPLETE")
+        self.assertFalse(gate["errors"])
+        self.assertEqual(gate["latest_publishable_month"], "2026-11")
+        self.assertTrue(any(
+            item.startswith("classified_archive_or_aggregation_gaps:")
+            for item in gate["warnings"]
+        ))
+        self.assertTrue(any(
+            item.startswith("historical_range_ends_before_latest_publishable_month:")
+            for item in gate["warnings"]
+        ))
+
+        metadata_timestamps = [
+            manifest["generated_at_utc"],
+            manifest["objects"][0]["downloaded_at_utc"],
+            checkpoint["created_at_utc"],
+            checkpoint["updated_at_utc"],
+            checkpoint["last_execution"]["started_at_utc"],
+            checkpoint["last_execution"]["finished_at_utc"],
+            result["started_at_utc"],
+            result["finished_at_utc"],
+            gate["evaluated_at_utc"],
+        ]
+        for value in metadata_timestamps:
+            self.assertRegex(value, r"\\.\\d{3}\\+00:00$")
+            self.assertEqual(core.normalize_timestamp(value) % 1000, 0)
+        self.assertEqual(manifest["generated_at_utc"], "2026-12-23T02:34:14.851+00:00")
+        self.assertEqual(result["requests_used"], 3)
+        self.assertEqual(len(transport.calls), 3)
+        with self.assertRaises(ValueError):
+            core.normalize_timestamp("2026-12-23T02:34:14.851621+00:00")
+
+
 def metrics_day_csv(day: date, *, empty_columns: bool, duplicate_first: bool) -> str:
     header = ",".join(core.METRICS_COLUMNS)
     values = (

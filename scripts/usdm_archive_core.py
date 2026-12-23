@@ -54,6 +54,56 @@ _KLINE_HEADER_ALIASES = {
 _MIN_TIMESTAMP = datetime(2019, 1, 1, tzinfo=timezone.utc)
 _MAX_TIMESTAMP = datetime(2100, 1, 1, tzinfo=timezone.utc)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+MONTHLY_PUBLICATION_MARGIN_HOURS = 24
+
+GATE_STATUS_DESCRIPTIONS = {
+    "CURRENT": "El rango solicitado alcanza el último mes publicable y los datos pasan el control de frescura y calidad.",
+    "STALE": "El rango solicitado alcanza el último mes publicable, pero la serie supera la antigüedad máxima configurada.",
+    "DEGRADED": "El rango no está bloqueado, pero presenta datos parciales, pendientes o problemas de cobertura advertidos.",
+    "HISTORICAL_RANGE_COMPLETE": "El rango termina antes del último mes publicable; su antigüedad frente al reloj actual no lo convierte en STALE. Los huecos clasificados permanecen como advertencias.",
+    "BLOCKED": "Hay errores de integridad, esquema, universo, timestamps o huecos no clasificados que impiden validar la serie.",
+}
+
+
+def format_metadata_timestamp(value: datetime) -> str:
+    """Format an aware timestamp as UTC ISO-8601 with exactly millisecond precision.
+
+    This formatter is for metadata clocks only. Data timestamps must continue
+    through normalize_timestamp(), which rejects sub-millisecond precision.
+    """
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("metadata timestamp must be timezone-aware")
+    return value.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _add_months(value: date, count: int) -> date:
+    index = value.year * 12 + value.month - 1 + count
+    return date(index // 12, index % 12 + 1, 1)
+
+
+def _last_publishable_month(now_utc: datetime) -> date | None:
+    """Mirror the USD-M monthly archive publication window used by backfill."""
+    month = _add_months(date(now_utc.year, now_utc.month, 1), -1)
+    floor = date(2019, 1, 1)
+    while month >= floor:
+        next_month = _add_months(month, 1)
+        first_day = date(next_month.year, next_month.month, 1)
+        first_monday = first_day + timedelta(days=(7 - first_day.weekday()) % 7)
+        ready_date = first_monday + timedelta(days=1)
+        ready_at = datetime.combine(ready_date, datetime.min.time(), tzinfo=timezone.utc)
+        if now_utc.astimezone(timezone.utc) >= ready_at:
+            return month
+        month = _add_months(month, -1)
+    return None
+
+
+def _parse_requested_month(value: Any) -> date:
+    if not isinstance(value, str) or re.fullmatch(r"\\d{4}-\\d{2}", value) is None:
+        raise ValueError("expected YYYY-MM")
+    year, month = map(int, value.split("-"))
+    if not 1 <= month <= 12:
+        raise ValueError("invalid month")
+    return date(year, month, 1)
 
 
 class ArchiveError(ValueError):
@@ -570,7 +620,15 @@ def validate_manifest(
     manifest: Mapping[str, Any],
     now_utc: datetime | None = None,
 ) -> dict[str, Any]:
-    """Independent USD-M gate with CURRENT, STALE, DEGRADED and BLOCKED states."""
+    """Independent USD-M gate.
+
+    CURRENT: range reaches the latest publishable month and is fresh.
+    STALE: range reaches the latest publishable month but is too old.
+    DEGRADED: non-blocking partial/pending coverage in a current-range run.
+    HISTORICAL_RANGE_COMPLETE: requested_range.to precedes the latest publishable
+        month; age against the current clock is informational, not STALE.
+    BLOCKED: integrity/schema/universe/timestamp errors or unclassified gaps.
+    """
     now = now_utc or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise ValueError("now_utc must be timezone-aware")
@@ -582,6 +640,30 @@ def validate_manifest(
         errors.append("missing_schema_version")
     if manifest.get("pipeline_version") is None:
         errors.append("missing_pipeline_version")
+    requested_range = manifest.get("requested_range")
+    requested_from = requested_to = None
+    if requested_range is not None:
+        if not isinstance(requested_range, Mapping):
+            errors.append("invalid_requested_range")
+        else:
+            try:
+                requested_from = _parse_requested_month(requested_range.get("from"))
+                requested_to = _parse_requested_month(requested_range.get("to"))
+                if requested_from > requested_to:
+                    raise ValueError("from is after to")
+            except (TypeError, ValueError):
+                errors.append("invalid_requested_range")
+    latest_publishable_month = _last_publishable_month(now)
+    is_historical_range = (
+        requested_to is not None
+        and latest_publishable_month is not None
+        and requested_to < latest_publishable_month
+    )
+    if is_historical_range:
+        warnings.append(
+            "historical_range_ends_before_latest_publishable_month:"
+            f"{requested_to:%Y-%m}<{latest_publishable_month:%Y-%m}"
+        )
     generated = manifest.get("generated_at_utc")
     try:
         generated_ms = normalize_timestamp(generated)
@@ -659,7 +741,23 @@ def validate_manifest(
         status = "BLOCKED"
     else:
         max_age = manifest.get("max_data_age_minutes")
-        if max_age is not None and ages and max(ages) > float(max_age):
+        exceeds_max_age = (
+            max_age is not None and ages and max(ages) > float(max_age)
+        )
+        if is_historical_range:
+            status = "HISTORICAL_RANGE_COMPLETE"
+            if exceeds_max_age:
+                warnings.append("historical_range_age_is_not_a_staleness_failure")
+            for index, item in enumerate(series):
+                if not isinstance(item, Mapping):
+                    continue
+                item_status = item.get("status")
+                if item_status in {"PARTIAL", "DEGRADED", "PENDING_PUBLICATION", "ABSENT_CONFIRMED"}:
+                    warnings.append(f"historical_range_series_{index}_{str(item_status).lower()}")
+                known_gap_count = item.get("known_gap_count")
+                if known_gap_count:
+                    warnings.append(f"historical_range_series_{index}_known_gaps:{known_gap_count}")
+        elif exceeds_max_age:
             status = "STALE"
         elif any(
             item.get("status") in {"PARTIAL", "DEGRADED", "PENDING_PUBLICATION", "ABSENT_CONFIRMED"}
@@ -670,12 +768,18 @@ def validate_manifest(
             status = "CURRENT"
     return {
         "status": status,
-        "evaluated_at_utc": now.astimezone(timezone.utc).isoformat(),
+        "evaluated_at_utc": format_metadata_timestamp(now),
         "generated_at_utc": generated,
         "max_series_age_minutes": max(ages) if ages else None,
         "errors": errors,
         "warnings": warnings,
         "series_count": len(series),
+        "requested_range": dict(requested_range) if isinstance(requested_range, Mapping) else None,
+        "latest_publishable_month": (
+            latest_publishable_month.strftime("%Y-%m") if latest_publishable_month else None
+        ),
+        "is_historical_range": is_historical_range,
+        "status_descriptions": dict(GATE_STATUS_DESCRIPTIONS),
     }
 
 
