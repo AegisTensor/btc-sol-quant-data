@@ -812,6 +812,34 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         self.assertEqual(len(daily_checksum_urls.intersection(expected_checksum_urls)), 6)
         self.assertEqual(result["status"], "COMPLETE")
 
+    def test_daily_zip_containing_only_requested_missing_candles_is_accepted(self):
+        month, day = date(2023, 2, 1), date(2023, 2, 24)
+        missing_stamp = int(datetime.combine(
+            day, datetime.min.time(), tzinfo=timezone.utc
+        ).timestamp() * 1000) + 23 * 3_600_000
+        daily_rows = [
+            line for line in self._daily_day_csv(month, day).splitlines()
+            if int(line.split(",", 1)[0]) == missing_stamp
+        ]
+        monthly = {
+            "klines": make_zip(self._full_month_csv(month, exclusions={missing_stamp}))
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            _, _ = self._run_monthly(
+                temp, month, monthly,
+                {("klines", day): make_zip("\\n".join(daily_rows) + "\\n")},
+            )
+            manifest = fetch.OutputStore(temp).read_json(backfill.MANIFEST_PATH)
+            rows = backfill._price_rows(fetch.OutputStore(temp), "klines", "BTCUSDT")
+        fill = manifest["gap_fills"][0]
+        self.assertEqual(fill["status"], "FILLED_FROM_DAILY")
+        self.assertEqual(fill["candles_added"], 1)
+        self.assertFalse(any(
+            anomaly["code"] == "DAILY_SOURCE_MISSING_REQUIRED_HOURS"
+            for anomaly in fill["anomalies"]
+        ))
+        self.assertIn(missing_stamp, {int(row["open_time"]) for row in rows})
+
     def test_daily_checksum_404_preserves_known_gap_without_blocking(self):
         month, day = date(2023, 2, 1), date(2023, 2, 24)
         dataset = "premiumIndexKlines"

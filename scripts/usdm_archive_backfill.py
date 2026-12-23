@@ -74,7 +74,7 @@ MONTHLY_PUBLICATION_MARGIN_HOURS = 24
 REFERENCE_TOLERANCE_PCT = 1.0
 ARCHIVE_ANOMALY_THRESHOLD_PCT = 2.0
 REFERENCE_LARGE_DEVIATION_THRESHOLD_PCT = 10.0
-DAILY_GAP_FILL_CONTINUITY_TOLERANCE_PCT = 20.0
+DAILY_GAP_FILL_CONTINUITY_TOLERANCE_PCT = ARCHIVE_ANOMALY_THRESHOLD_PCT
 SEARCH_FLOOR = date(2019, 1, 1)
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 NUMERIC_TIMESTAMP = re.compile(r"^-?\d+(?:\.\d+)?$")
@@ -1121,10 +1121,11 @@ def _apply_daily_gap_fill(
     expected_day = set(range(day_start_ms, day_start_ms + 86_400_000, 3_600_000))
     missing_daily = sorted(expected_day - set(daily_rows))
     extra_daily = sorted(set(daily_rows) - expected_day)
-    if missing_daily:
+    missing_required = sorted(missing_targets - set(daily_rows))
+    if missing_required:
         anomalies.append({
-            "code": "DAILY_SOURCE_MISSING_HOURS",
-            "missing_open_times_ms": missing_daily,
+            "code": "DAILY_SOURCE_MISSING_REQUIRED_HOURS",
+            "missing_open_times_ms": missing_required,
         })
     if extra_daily:
         anomalies.append({
