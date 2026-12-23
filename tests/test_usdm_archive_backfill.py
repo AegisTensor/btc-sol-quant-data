@@ -729,7 +729,32 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         ]
         return "\n".join(lines) + "\n"
 
-    def _run_monthly(self, temp, month, monthly_payloads, daily_payloads, *, tolerance=20.0):
+    def _premium_month_csv(self, month):
+        start = datetime.combine(month, datetime.min.time(), tzinfo=timezone.utc)
+        rows = []
+        for index in range(backfill._month_days(month) * 24):
+            stamp = int((start + timedelta(hours=index)).timestamp() * 1000)
+            opening = Decimal("-0.0012") + Decimal(index % 12) * Decimal("0.0002")
+            closing = opening + Decimal("0.00003")
+            rows.append(",".join(map(str, (
+                stamp, opening, max(opening, closing) + Decimal("0.00002"),
+                min(opening, closing) - Decimal("0.00002"), closing,
+            ))))
+        return "\n".join(rows) + "\n"
+
+    def _premium_day_csv(self, month, day):
+        source = self._premium_month_csv(month)
+        start_ms = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+        end_ms = start_ms + 86_400_000
+        return "\n".join(
+            line for line in source.splitlines()
+            if start_ms <= int(line.split(",", 1)[0]) < end_ms
+        ) + "\n"
+
+    def _run_monthly(
+        self, temp, month, monthly_payloads, daily_payloads, *,
+        tolerance=20.0, premium_abs_tolerance=backfill.DAILY_GAP_FILL_PREMIUM_ABS_TOLERANCE,
+    ):
         plan = tuple(self._monthly_spec(dataset, month) for dataset in monthly_payloads)
         routes = {}
         for spec in plan:
@@ -753,11 +778,71 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
                 request_interval_seconds=1,
                 timeout_seconds=10,
                 daily_gap_fill_continuity_tolerance_pct=tolerance,
+                daily_gap_fill_premium_abs_tolerance=premium_abs_tolerance,
             ),
             wall_clock=fixed_clock(now), monotonic_clock=clock,
             sleeper=clock.sleep, discover_bounds=False, plan_override=plan,
         )
         return report, transport
+
+    def test_premium_absolute_tolerance_accepts_negative_near_zero_daily_series(self):
+        month, day = date(2023, 2, 1), date(2023, 2, 13)
+        start = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+        missing = set(range(start, start + 86_400_000, 3_600_000))
+        monthly = {"premiumIndexKlines": make_zip(
+            csv_without_open_times(self._premium_month_csv(month), missing)
+        )}
+        daily = {("premiumIndexKlines", day): make_zip(self._premium_day_csv(month, day))}
+        with tempfile.TemporaryDirectory() as temp:
+            result, _ = self._run_monthly(
+                temp, month, monthly, daily, premium_abs_tolerance=0.005,
+            )
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            rows = backfill._price_rows(store, "premiumIndexKlines", "BTCUSDT")
+        fill = manifest["gap_fills"][0]
+        self.assertEqual(fill["status"], "FILLED_FROM_DAILY")
+        self.assertEqual(fill["candles_added"], 24)
+        self.assertEqual(fill["continuity_mode"], "absolute")
+        self.assertEqual(fill["continuity_tolerance_premium_abs"], "0.005")
+        self.assertEqual(manifest["parameters"]["daily_gap_fill_continuity_tolerance_pct"], 2.0)
+        self.assertEqual(manifest["parameters"]["daily_gap_fill_premium_abs_tolerance"], 0.005)
+        self.assertTrue(any(Decimal(row["open"]) < 0 for row in rows))
+        self.assertTrue(any(Decimal(row["open"]) > 0 for row in rows))
+        self.assertEqual(result["status"], "COMPLETE")
+
+    def test_premium_absolute_tolerance_rejects_whole_day_after_real_jump(self):
+        month, day = date(2023, 2, 1), date(2023, 2, 13)
+        start = int(datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc).timestamp() * 1000)
+        missing = set(range(start, start + 86_400_000, 3_600_000))
+        monthly = {"premiumIndexKlines": make_zip(
+            csv_without_open_times(self._premium_month_csv(month), missing)
+        )}
+        daily_lines = self._premium_day_csv(month, day).splitlines()
+        cells = daily_lines[1].split(",")
+        cells[1] = "0.01"
+        cells[2] = "0.0101"
+        cells[3] = "0.0099"
+        cells[4] = "0.01005"
+        daily_lines[1] = ",".join(cells)
+        with tempfile.TemporaryDirectory() as temp:
+            result, _ = self._run_monthly(
+                temp, month, monthly,
+                {("premiumIndexKlines", day): make_zip("\n".join(daily_lines) + "\n")},
+            )
+            store = fetch.OutputStore(temp)
+            manifest = store.read_json(backfill.MANIFEST_PATH)
+            rows = backfill._price_rows(store, "premiumIndexKlines", "BTCUSDT")
+        fill = manifest["gap_fills"][0]
+        self.assertEqual(fill["status"], "DAILY_VALIDATION_INCOMPLETE")
+        self.assertEqual(fill["candles_added"], 0)
+        self.assertTrue(any(
+            item["code"] == "OPEN_CLOSE_CONTINUITY_ABOVE_TOLERANCE"
+            and Decimal(item["gap_abs"]) > Decimal("0.005")
+            for item in fill["anomalies"]
+        ))
+        self.assertTrue(missing.isdisjoint({int(row["open_time"]) for row in rows}))
+        self.assertEqual(result["status"], "COMPLETE_WITH_ABSENCES")
 
     def test_daily_checksum_archives_for_mark_index_premium_on_feb13_and_feb24(self):
         month = date(2023, 2, 1)
@@ -894,6 +979,8 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         self.assertEqual(row_by_time[conflicted_stamp]["open"], monthly_conflict_row[1])
         self.assertIn(missing_stamp, row_by_time)
         self.assertEqual(len(manifest["monthly_daily_conflicts"]), 1)
+        self.assertEqual(manifest["monthly_daily_conflict_count"], 1)
+        self.assertEqual(manifest["monthly_daily_conflict_keys"], [price_daily_specs("klines", day).key])
         conflict = manifest["monthly_daily_conflicts"][0]
         self.assertEqual(conflict["code"], "MONTHLY_DAILY_CONFLICT")
         self.assertEqual(conflict["resolution"], "KEEP_MONTHLY")
@@ -1049,11 +1136,15 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         plan = []
         for dataset in backfill.PRICE_FAMILIES:
             monthly_spec = self._monthly_spec(dataset, month)
-            monthly_text = csv_without_open_times(full_month, missing_times)
+            dataset_full_month = (
+                self._premium_month_csv(month)
+                if dataset == "premiumIndexKlines" else full_month
+            )
+            monthly_text = csv_without_open_times(dataset_full_month, missing_times)
             add_routes(routes, monthly_spec, make_zip(monthly_text))
             plan.append(monthly_spec)
 
-            parsed_full = core.parse_csv(full_month.encode(), dataset, "BTCUSDT")
+            parsed_full = core.parse_csv(dataset_full_month.encode(), dataset, "BTCUSDT")
             for interval, millis in (("4h", 4 * 3_600_000), ("1d", 24 * 3_600_000)):
                 direct_spec = fetch.ObjectSpec(
                     "BTCUSDT", dataset, "monthly", month, interval,
@@ -1072,7 +1163,11 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
             daily_spec = price_daily_specs(dataset, missing_day)
             add_routes(
                 routes, daily_spec,
-                make_zip(self._daily_day_csv(month, missing_day)),
+                make_zip(
+                    self._premium_day_csv(month, missing_day)
+                    if dataset == "premiumIndexKlines"
+                    else self._daily_day_csv(month, missing_day)
+                ),
             )
 
         now = datetime(2026, 12, 23, 3, 30, tzinfo=timezone.utc)
@@ -1091,6 +1186,22 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
         self.assertEqual(manifest["arbitration_sample"]["status"], "COMPLETE")
         self.assertEqual(len(manifest["gap_fills"]), 4)
         self.assertTrue(all(item["status"] == "FILLED_FROM_DAILY" for item in manifest["gap_fills"]))
+        premium_fill = next(
+            item for item in manifest["gap_fills"] if item["dataset"] == "premiumIndexKlines"
+        )
+        self.assertEqual(premium_fill["candles_added"], 24)
+        store = fetch.OutputStore(temp)
+        premium_4h = store.safe_path(backfill._relative("premiumIndexKlines", "4h", "BTCUSDT"))
+        premium_1d = store.safe_path(backfill._relative("premiumIndexKlines", "1d", "BTCUSDT"))
+        self.assertTrue(premium_4h.exists())
+        self.assertTrue(premium_1d.exists())
+        premium_validation = next(
+            item for item in detail["validation"] if item["dataset"] == "premiumIndexKlines"
+        )
+        self.assertFalse(any(
+            bucket.get("bucket_status") == "DIRECT_ONLY"
+            for bucket in premium_validation.get("bucket_results", [])
+        ))
         for validation in detail["validation"]:
             self.assertIn(validation["status"], {"PASS", "PASS_WITH_FLAGS"})
             self.assertFalse(any(

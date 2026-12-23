@@ -75,6 +75,7 @@ REFERENCE_TOLERANCE_PCT = 1.0
 ARCHIVE_ANOMALY_THRESHOLD_PCT = 2.0
 REFERENCE_LARGE_DEVIATION_THRESHOLD_PCT = 10.0
 DAILY_GAP_FILL_CONTINUITY_TOLERANCE_PCT = ARCHIVE_ANOMALY_THRESHOLD_PCT
+DAILY_GAP_FILL_PREMIUM_ABS_TOLERANCE = 0.005
 SEARCH_FLOOR = date(2019, 1, 1)
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 NUMERIC_TIMESTAMP = re.compile(r"^-?\d+(?:\.\d+)?$")
@@ -102,11 +103,15 @@ class BackfillLimits:
     max_csv_bytes: int = fetch.DEFAULT_MAX_CSV_BYTES
     max_redirects: int = 5
     daily_gap_fill_continuity_tolerance_pct: float = DAILY_GAP_FILL_CONTINUITY_TOLERANCE_PCT
+    daily_gap_fill_premium_abs_tolerance: float = DAILY_GAP_FILL_PREMIUM_ABS_TOLERANCE
 
     def __post_init__(self) -> None:
         tolerance = Decimal(str(self.daily_gap_fill_continuity_tolerance_pct))
         if not tolerance.is_finite() or tolerance < 0 or tolerance > 100:
             raise ValueError("daily gap-fill continuity tolerance must be finite and in 0..100 percent")
+        premium_tolerance = Decimal(str(self.daily_gap_fill_premium_abs_tolerance))
+        if not premium_tolerance.is_finite() or premium_tolerance < 0:
+            raise ValueError("premium absolute continuity tolerance must be finite and non-negative")
 
     def as_fetch_limits(self) -> fetch.FetchLimits:
         return fetch.FetchLimits(
@@ -968,6 +973,10 @@ def _price_continuity_gap_pct(previous: Mapping[str, Any], following: Mapping[st
     return abs(following_open - previous_close) * Decimal(100) / abs(previous_close)
 
 
+def _price_continuity_gap_abs(previous: Mapping[str, Any], following: Mapping[str, Any]) -> Decimal:
+    return abs(Decimal(str(following["open"])) - Decimal(str(previous["close"])))
+
+
 def _gap_fill_entry(checkpoint: dict[str, Any], dataset: str, day: date) -> dict[str, Any] | None:
     return next((
         item for item in checkpoint.setdefault("gap_fills", [])
@@ -1098,7 +1107,7 @@ def _schedule_daily_gap_fills(
 def _apply_daily_gap_fill(
     spec: fetch.ObjectSpec, parsed: core.ParsedCSV, record: dict[str, Any],
     store: fetch.OutputStore, checkpoint: dict[str, Any],
-    tolerance_pct: float,
+    tolerance_pct: float, premium_abs_tolerance: float,
 ) -> dict[str, Any]:
     """Insert only missing daily candles; monthly values always win on overlap."""
     entry = _gap_fill_entry(checkpoint, spec.dataset, spec.when)
@@ -1134,25 +1143,54 @@ def _apply_daily_gap_fill(
             "open_times_ms": extra_daily,
         })
 
-    tolerance = Decimal(str(tolerance_pct))
+    is_premium = spec.dataset == "premiumIndexKlines"
+    tolerance = Decimal(str(premium_abs_tolerance if is_premium else tolerance_pct))
     unsafe: set[int] = set()
+
+    def continuity_gap(previous: Mapping[str, Any], following: Mapping[str, Any]) -> Decimal | None:
+        if is_premium:
+            return _price_continuity_gap_abs(previous, following)
+        return _price_continuity_gap_pct(previous, following)
+
+    def add_continuity_anomaly(
+        previous: Mapping[str, Any], following: Mapping[str, Any], *,
+        previous_time: int | None = None, following_time: int | None = None,
+        open_time: int | None = None, neighbor: str | None = None, source: str,
+    ) -> None:
+        gap = continuity_gap(previous, following)
+        if gap is not None and gap <= tolerance:
+            return
+        if following_time is not None:
+            unsafe.add(following_time)
+        if open_time is not None:
+            unsafe.add(open_time)
+        anomaly = {
+            "code": "OPEN_CLOSE_CONTINUITY_ABOVE_TOLERANCE",
+            "previous_open_time_ms": previous_time,
+            "following_open_time_ms": following_time,
+            "open_time_ms": open_time,
+            "neighbor": neighbor,
+            "source": source,
+            "continuity_metric": "absolute" if is_premium else "relative_percent",
+        }
+        if is_premium:
+            anomaly.update({"gap_abs": str(gap), "tolerance_abs": str(tolerance)})
+        else:
+            anomaly.update({
+                "gap_pct": str(gap) if gap is not None else None,
+                "tolerance_pct": str(tolerance),
+            })
+        anomalies.append({key: value for key, value in anomaly.items() if value is not None})
+
     sorted_daily = sorted(daily_rows)
     for previous_time, following_time in zip(sorted_daily, sorted_daily[1:]):
         if following_time - previous_time != 3_600_000:
             continue
-        gap_pct = _price_continuity_gap_pct(
-            daily_rows[previous_time], daily_rows[following_time]
+        add_continuity_anomaly(
+            daily_rows[previous_time], daily_rows[following_time],
+            previous_time=previous_time, following_time=following_time,
+            source="daily_internal",
         )
-        if gap_pct is None or gap_pct > tolerance:
-            unsafe.add(following_time)
-            anomalies.append({
-                "code": "OPEN_CLOSE_CONTINUITY_ABOVE_TOLERANCE",
-                "previous_open_time_ms": previous_time,
-                "following_open_time_ms": following_time,
-                "gap_pct": str(gap_pct) if gap_pct is not None else None,
-                "tolerance_pct": str(tolerance),
-                "source": "daily_internal",
-            })
 
     missing_targets = set(int(x) for x in entry.get("missing_open_times_ms", []))
     added: list[dict[str, str]] = []
@@ -1180,7 +1218,7 @@ def _apply_daily_gap_fill(
 
     for stamp in sorted(missing_targets):
         daily_row = daily_rows.get(stamp)
-        if daily_row is None or stamp in monthly_rows or stamp in unsafe:
+        if daily_row is None or stamp in monthly_rows:
             continue
         left = combined_rows.get(stamp - 3_600_000)
         right = combined_rows.get(stamp + 3_600_000)
@@ -1190,20 +1228,19 @@ def _apply_daily_gap_fill(
             previous, following = (
                 (neighbor, daily_row) if side == "left" else (daily_row, neighbor)
             )
-            gap_pct = _price_continuity_gap_pct(previous, following)
-            if gap_pct is None or gap_pct > tolerance:
-                unsafe.add(stamp)
-                anomalies.append({
-                    "code": "OPEN_CLOSE_CONTINUITY_ABOVE_TOLERANCE",
-                    "open_time_ms": stamp,
-                    "neighbor": side,
-                    "gap_pct": str(gap_pct) if gap_pct is not None else None,
-                    "tolerance_pct": str(tolerance),
-                    "source": "monthly_daily_boundary",
-                })
-                break
-        if stamp not in unsafe:
-            added.append(daily_row)
+            add_continuity_anomaly(
+                previous, following, open_time=stamp, neighbor=side,
+                source="monthly_daily_boundary",
+            )
+
+    # A daily archive is atomic: any validation anomaly rejects the whole
+    # candidate day. Monthly rows remain untouched; only a fully validated
+    # daily object may contribute missing candles.
+    if not anomalies:
+        added = [
+            daily_rows[stamp] for stamp in sorted(missing_targets)
+            if stamp in daily_rows and stamp not in monthly_rows
+        ]
 
     if added:
         _upsert_csv(store, relative, fields, added, ("open_time",))
@@ -1228,7 +1265,9 @@ def _apply_daily_gap_fill(
         "identical_monthly_rows": identical_existing,
         "conflicts": conflicts,
         "anomalies": anomalies,
-        "continuity_tolerance_pct": str(tolerance),
+        "continuity_tolerance_pct": str(tolerance_pct),
+        "continuity_tolerance_premium_abs": str(premium_abs_tolerance),
+        "continuity_mode": "absolute" if is_premium else "relative_percent",
         "status": status,
     }
     entry.update(summary)
@@ -1614,8 +1653,11 @@ def run_backfill(
     checkpoint.setdefault("gap_fills", [])
     pending = list(pending)
     tolerance = limits.daily_gap_fill_continuity_tolerance_pct
+    premium_abs_tolerance = limits.daily_gap_fill_premium_abs_tolerance
     if not Decimal(str(tolerance)).is_finite() or not 0 <= tolerance <= 100:
         raise ValueError("daily gap-fill continuity tolerance must be finite and in 0..100 percent")
+    if not Decimal(str(premium_abs_tolerance)).is_finite() or premium_abs_tolerance < 0:
+        raise ValueError("premium absolute continuity tolerance must be finite and non-negative")
 
     # A resumed run may have completed monthly objects but not yet scheduled
     # daily gap fills (or the daily publication window may have opened meanwhile).
@@ -1666,6 +1708,7 @@ def run_backfill(
                 if spec.role == "daily_gap_fill":
                     _apply_daily_gap_fill(
                         spec, parsed, record, store, checkpoint, tolerance,
+                        premium_abs_tolerance,
                     )
                 else:
                     _process(spec, parsed, record, store, checkpoint)
@@ -1794,6 +1837,11 @@ def run_backfill(
         "pending_publication": pending, "known_gaps": gaps, "anomalies": anomalies,
         "gap_fills": gap_fill_report,
         "monthly_daily_conflicts": monthly_daily_conflicts,
+        "monthly_daily_conflict_count": len(monthly_daily_conflicts),
+        "monthly_daily_conflict_keys": sorted({
+            item.get("object_key") for gap in gap_fill_report
+            if gap.get("conflicts") for item in [gap] if item.get("object_key")
+        }),
         "gap_fill_anomalies": gap_fill_anomalies,
         "arbitration_sample": arbitration,
         "aggregation": {
@@ -1809,6 +1857,7 @@ def run_backfill(
             "archive_anomaly_threshold_pct": ARCHIVE_ANOMALY_THRESHOLD_PCT,
             "reference_large_deviation_threshold_pct": REFERENCE_LARGE_DEVIATION_THRESHOLD_PCT,
             "daily_gap_fill_continuity_tolerance_pct": tolerance,
+            "daily_gap_fill_premium_abs_tolerance": premium_abs_tolerance,
             "daily_gap_fill_enabled": enable_daily_gap_fill,
             "metrics_5m_raw_saved": False, "source_zip_saved": False,
         },
@@ -1915,6 +1964,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=float, default=DAILY_GAP_FILL_CONTINUITY_TOLERANCE_PCT,
         help="Maximum open/previous-close discontinuity accepted for a daily gap-fill candle (0..100 percent).",
     )
+    parser.add_argument(
+        "--daily-gap-fill-premium-abs-tolerance",
+        type=float, default=DAILY_GAP_FILL_PREMIUM_ABS_TOLERANCE,
+        help="Maximum absolute premium-index open/previous-close discontinuity accepted for daily gap fills.",
+    )
     parser.add_argument("--disable-daily-gap-fill", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -1923,6 +1977,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             from_month=args.from_month, to_month=args.to_month,
             limits=BackfillLimits(
                 daily_gap_fill_continuity_tolerance_pct=args.daily_gap_fill_continuity_tolerance_pct,
+                daily_gap_fill_premium_abs_tolerance=args.daily_gap_fill_premium_abs_tolerance,
             ),
             enable_daily_gap_fill=not args.disable_daily_gap_fill,
         )
