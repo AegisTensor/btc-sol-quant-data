@@ -732,14 +732,16 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
     def _premium_month_csv(self, month):
         start = datetime.combine(month, datetime.min.time(), tzinfo=timezone.utc)
         rows = []
-        for index in range(backfill._month_days(month) * 24):
-            stamp = int((start + timedelta(hours=index)).timestamp() * 1000)
+        source = kline_csv(start, backfill._month_days(month) * 24)
+        for index, line in enumerate(source.splitlines()):
+            cells = line.split(",")
             opening = Decimal("-0.0012") + Decimal(index % 12) * Decimal("0.0002")
             closing = opening + Decimal("0.00003")
-            rows.append(",".join(map(str, (
-                stamp, opening, max(opening, closing) + Decimal("0.00002"),
-                min(opening, closing) - Decimal("0.00002"), closing,
-            ))))
+            cells[1] = str(opening)
+            cells[2] = str(max(opening, closing) + Decimal("0.00002"))
+            cells[3] = str(min(opening, closing) - Decimal("0.00002"))
+            cells[4] = str(closing)
+            rows.append(",".join(cells))
         return "\n".join(rows) + "\n"
 
     def _premium_day_csv(self, month, day):
