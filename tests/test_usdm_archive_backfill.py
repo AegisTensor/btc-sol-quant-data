@@ -1181,6 +1181,13 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
             )
             manifest = fetch.OutputStore(temp).read_json(backfill.MANIFEST_PATH)
             detail = fetch.OutputStore(temp).read_json(backfill._arbitration_report_path("BTCUSDT"))
+            store = fetch.OutputStore(temp)
+            premium_4h_exists = store.safe_path(
+                backfill._relative("premiumIndexKlines", "4h", "BTCUSDT")
+            ).exists()
+            premium_1d_exists = store.safe_path(
+                backfill._relative("premiumIndexKlines", "1d", "BTCUSDT")
+            ).exists()
 
         self.assertEqual(result["status"], "COMPLETE")
         self.assertEqual(manifest["arbitration_sample"]["status"], "COMPLETE")
@@ -1190,11 +1197,8 @@ class DailyGapFillIntegrationTests(unittest.TestCase):
             item for item in manifest["gap_fills"] if item["dataset"] == "premiumIndexKlines"
         )
         self.assertEqual(premium_fill["candles_added"], 24)
-        store = fetch.OutputStore(temp)
-        premium_4h = store.safe_path(backfill._relative("premiumIndexKlines", "4h", "BTCUSDT"))
-        premium_1d = store.safe_path(backfill._relative("premiumIndexKlines", "1d", "BTCUSDT"))
-        self.assertTrue(premium_4h.exists())
-        self.assertTrue(premium_1d.exists())
+        self.assertTrue(premium_4h_exists)
+        self.assertTrue(premium_1d_exists)
         premium_validation = next(
             item for item in detail["validation"] if item["dataset"] == "premiumIndexKlines"
         )
