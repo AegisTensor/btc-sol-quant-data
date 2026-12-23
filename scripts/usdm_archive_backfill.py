@@ -29,8 +29,8 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 import usdm_archive_core as core
 import usdm_archive_fetch as fetch
 
-PIPELINE_VERSION = "usdm_archive_backfill/1.1"
-CHECKPOINT_SCHEMA_VERSION = 2
+PIPELINE_VERSION = "usdm_archive_backfill/1.2"
+CHECKPOINT_SCHEMA_VERSION = 3
 ROOT = "data/futures/um"
 MANIFEST_PATH = f"{ROOT}/manifest.json"
 CHECKPOINT_PATH = "state/usdm_ingestion_checkpoint.json"
@@ -74,6 +74,7 @@ MONTHLY_PUBLICATION_MARGIN_HOURS = 24
 REFERENCE_TOLERANCE_PCT = 1.0
 ARCHIVE_ANOMALY_THRESHOLD_PCT = 2.0
 REFERENCE_LARGE_DEVIATION_THRESHOLD_PCT = 10.0
+DAILY_GAP_FILL_CONTINUITY_TOLERANCE_PCT = 20.0
 SEARCH_FLOOR = date(2019, 1, 1)
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 NUMERIC_TIMESTAMP = re.compile(r"^-?\d+(?:\.\d+)?$")
@@ -100,6 +101,12 @@ class BackfillLimits:
     max_zip_bytes: int = fetch.MAX_ZIP_HARD_CAP_BYTES
     max_csv_bytes: int = fetch.DEFAULT_MAX_CSV_BYTES
     max_redirects: int = 5
+    daily_gap_fill_continuity_tolerance_pct: float = DAILY_GAP_FILL_CONTINUITY_TOLERANCE_PCT
+
+    def __post_init__(self) -> None:
+        tolerance = Decimal(str(self.daily_gap_fill_continuity_tolerance_pct))
+        if not tolerance.is_finite() or tolerance < 0 or tolerance > 100:
+            raise ValueError("daily gap-fill continuity tolerance must be finite and in 0..100 percent")
 
     def as_fetch_limits(self) -> fetch.FetchLimits:
         return fetch.FetchLimits(
@@ -660,6 +667,8 @@ def _compact_object_record(
             "source": "checksum",
             "reason": record.get("reason", "CHECKSUM_SIDECAR_HTTP_404"),
         }
+    if isinstance(record.get("gap_fill"), Mapping):
+        compact["gap_fill"] = dict(record["gap_fill"])
     return compact
 
 
@@ -878,6 +887,372 @@ def _process(
         return
     raise BackfillPlanError(f"unsupported dataset: {spec.dataset}")
 
+
+
+
+def _normalized_price_rows(
+    dataset: str, parsed: core.ParsedCSV, *, day: date | None = None,
+) -> tuple[tuple[str, ...], dict[int, dict[str, str]], list[dict[str, Any]]]:
+    """Normalize price rows to the output schema and collect daily validation anomalies."""
+    if dataset not in PRICE_FAMILIES or parsed.dataset != dataset:
+        raise BackfillIntegrityError(f"price dataset mismatch: {dataset}/{parsed.dataset}")
+    if len(parsed.columns) != len(core.KLINE_COLUMNS) or set(parsed.columns) != set(core.KLINE_COLUMNS):
+        raise BackfillIntegrityError(f"price source columns mismatch: {dataset}")
+    fields = KLINE_FIELDS if dataset == "klines" else PRICE_FIELDS
+    day_start_ms = (
+        int(datetime.combine(day, time.min, tzinfo=timezone.utc).timestamp() * 1000)
+        if day is not None else None
+    )
+    day_end_ms = day_start_ms + 86_400_000 if day_start_ms is not None else None
+    rows: dict[int, dict[str, str]] = {}
+    anomalies: list[dict[str, Any]] = []
+    for row_index, raw in enumerate(parsed.rows):
+        stamp = core.normalize_timestamp(raw["open_time"], "ms")
+        if day_start_ms is not None and (
+            stamp % 3_600_000 != 0 or not day_start_ms <= stamp < day_end_ms
+        ):
+            anomalies.append({
+                "code": "DAILY_TIMESTAMP_OUTSIDE_ALIGNED_UTC_DAY",
+                "row_index": row_index,
+                "open_time_ms": stamp,
+            })
+            continue
+        row: dict[str, str] = {
+            "open_time": str(stamp),
+            "open": _csv_value(Decimal(str(raw["open"]))),
+            "high": _csv_value(Decimal(str(raw["high"]))),
+            "low": _csv_value(Decimal(str(raw["low"]))),
+            "close": _csv_value(Decimal(str(raw["close"]))),
+        }
+        close_time = core.normalize_timestamp(raw["close_time"], "ms")
+        if close_time != stamp + 3_599_999:
+            anomalies.append({
+                "code": "DAILY_CLOSE_TIME_NOT_ALIGNED_TO_HOUR",
+                "open_time_ms": stamp,
+                "close_time_ms": close_time,
+                "expected_close_time_ms": stamp + 3_599_999,
+            })
+            continue
+        if dataset == "klines":
+            row.update({
+                "volume": _csv_value(Decimal(str(raw["volume"]))),
+                "close_time": str(close_time),
+                "quote_asset_volume": _csv_value(Decimal(str(raw["quote_asset_volume"]))),
+                "number_of_trades": str(int(raw["number_of_trades"])),
+                "taker_buy_base_asset_volume": _csv_value(Decimal(str(raw["taker_buy_base_asset_volume"]))),
+                "taker_buy_quote_asset_volume": _csv_value(Decimal(str(raw["taker_buy_quote_asset_volume"]))),
+                "ignore": _csv_value(Decimal(str(raw["ignore"]))),
+            })
+        previous = rows.get(stamp)
+        if previous is not None and previous != row:
+            anomalies.append({
+                "code": "DAILY_DUPLICATE_TIMESTAMP_CONFLICT",
+                "open_time_ms": stamp,
+            })
+            rows.pop(stamp, None)
+            continue
+        if previous is None:
+            rows[stamp] = row
+    return tuple(fields), rows, anomalies
+
+
+def _price_continuity_gap_pct(previous: Mapping[str, Any], following: Mapping[str, Any]) -> Decimal | None:
+    previous_close = Decimal(str(previous["close"]))
+    following_open = Decimal(str(following["open"]))
+    if previous_close == 0:
+        return None
+    return abs(following_open - previous_close) * Decimal(100) / abs(previous_close)
+
+
+def _gap_fill_entry(checkpoint: dict[str, Any], dataset: str, day: date) -> dict[str, Any] | None:
+    return next((
+        item for item in checkpoint.setdefault("gap_fills", [])
+        if item.get("dataset") == dataset and item.get("date") == day.isoformat()
+    ), None)
+
+
+def _refresh_dynamic_plan(
+    store: fetch.OutputStore, checkpoint: dict[str, Any],
+    plan: Sequence[fetch.ObjectSpec], objects: list[Any],
+    pending: Sequence[Mapping[str, Any]], symbol: str, first: date, last: date,
+    sample: date | None,
+) -> None:
+    checkpoint["plan"] = [_plan_item(spec) for spec in plan]
+    checkpoint["objects"] = objects
+    checkpoint["pending_publication"] = list(pending)
+    payload = {
+        "symbol": symbol, "from": first.strftime("%Y-%m"), "to": last.strftime("%Y-%m"),
+        "plan": checkpoint["plan"], "pending_publication": list(pending),
+        "sample_month": sample.isoformat() if sample else None,
+    }
+    checkpoint["plan_sha256"] = _sha(json.dumps(
+        payload, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8"))
+    checkpoint["updated_at_utc"] = core.format_metadata_timestamp(datetime.now(timezone.utc))
+    store.write_json(CHECKPOINT_PATH, checkpoint)
+
+
+def _schedule_daily_gap_fills(
+    monthly_spec: fetch.ObjectSpec, store: fetch.OutputStore,
+    plan: list[fetch.ObjectSpec], objects: list[Any],
+    checkpoint: dict[str, Any], pending: list[dict[str, Any]],
+    now: datetime, symbol: str, first: date, last: date, sample: date | None,
+) -> bool:
+    """Append publishable daily 1h objects for missing UTC candles in one monthly ZIP."""
+    if (
+        monthly_spec.period != "monthly" or monthly_spec.interval != "1h"
+        or monthly_spec.role != "primary_1h" or monthly_spec.dataset not in PRICE_FAMILIES
+    ):
+        return False
+    _, source_rows = _read_csv(store.safe_path(_relative(monthly_spec.dataset, "1h", symbol)))
+    month_start = monthly_spec.when
+    month_end = add_months(month_start, 1)
+    observed: dict[date, set[int]] = defaultdict(set)
+    for row in source_rows:
+        stamp = int(row["open_time"])
+        when = datetime.fromtimestamp(stamp / 1000, tz=timezone.utc)
+        if month_start <= when.date() < month_end:
+            observed[when.date()].add(stamp)
+
+    changed = False
+    existing_keys = {spec.key for spec in plan}
+    for day_number in range(1, _month_days(month_start) + 1):
+        day = date(month_start.year, month_start.month, day_number)
+        day_start_ms = int(datetime.combine(day, time.min, tzinfo=timezone.utc).timestamp() * 1000)
+        expected = list(range(day_start_ms, day_start_ms + 86_400_000, 3_600_000))
+        missing = [stamp for stamp in expected if stamp not in observed.get(day, set())]
+        if not missing:
+            continue
+
+        entry = _gap_fill_entry(checkpoint, monthly_spec.dataset, day)
+        if entry is None:
+            entry = {
+                "family": PRICE_OUTPUT_DIRS[monthly_spec.dataset],
+                "dataset": monthly_spec.dataset,
+                "date": day.isoformat(),
+                "monthly_object_key": monthly_spec.key,
+                "status": "PENDING_DAILY",
+                "missing_open_times_ms": missing,
+                "candles_added": 0,
+                "conflicts": [],
+                "anomalies": [],
+            }
+            checkpoint.setdefault("gap_fills", []).append(entry)
+        else:
+            entry["missing_open_times_ms"] = sorted(set(
+                entry.get("missing_open_times_ms", []) + missing
+            ))
+            if entry.get("monthly_object_key") is None:
+                entry["monthly_object_key"] = monthly_spec.key
+
+        daily_spec = fetch.ObjectSpec(
+            symbol, monthly_spec.dataset, "daily", day, "1h", "daily_gap_fill"
+        )
+        entry["object_key"] = daily_spec.key
+        if daily_spec.key in existing_keys:
+            continue
+        if not _daily_ready(day, now):
+            entry["status"] = "PENDING_PUBLICATION"
+            pending_record = {
+                "symbol": symbol, "dataset": monthly_spec.dataset,
+                "period_start": day.isoformat(), "period": "daily",
+                "status": "PENDING_PUBLICATION",
+                "reason": "DAILY_GAP_FILL_NOT_YET_PUBLISHABLE",
+            }
+            if pending_record not in pending:
+                pending.append(pending_record)
+                changed = True
+            continue
+        if entry.get("status") in {
+            "FILLED_FROM_DAILY", "PARTIALLY_FILLED_FROM_DAILY",
+            "DAILY_CHECKSUM_404", "DAILY_VALIDATION_INCOMPLETE",
+        }:
+            continue
+        entry["status"] = "PENDING_DAILY"
+        pending[:] = [
+            item for item in pending
+            if not (
+                item.get("dataset") == monthly_spec.dataset
+                and item.get("period_start") == day.isoformat()
+                and item.get("reason") == "DAILY_GAP_FILL_NOT_YET_PUBLISHABLE"
+            )
+        ]
+        plan.append(daily_spec)
+        objects.append(None)
+        existing_keys.add(daily_spec.key)
+        changed = True
+
+    if changed:
+        _refresh_dynamic_plan(
+            store, checkpoint, plan, objects, pending,
+            symbol, first, last, sample,
+        )
+    return changed
+
+
+def _apply_daily_gap_fill(
+    spec: fetch.ObjectSpec, parsed: core.ParsedCSV, record: dict[str, Any],
+    store: fetch.OutputStore, checkpoint: dict[str, Any],
+    tolerance_pct: float,
+) -> dict[str, Any]:
+    """Insert only missing daily candles; monthly values always win on overlap."""
+    entry = _gap_fill_entry(checkpoint, spec.dataset, spec.when)
+    if entry is None:
+        raise BackfillPlanError(f"daily gap-fill catalog entry missing: {spec.key}")
+    relative = _relative(spec.dataset, "1h", spec.symbol)
+    fields, monthly_rows_raw = _read_csv(store.safe_path(relative))
+    expected_fields = KLINE_FIELDS if spec.dataset == "klines" else PRICE_FIELDS
+    if tuple(fields) != tuple(expected_fields):
+        raise BackfillIntegrityError(f"monthly output schema missing/mismatched for daily fill: {relative}")
+    monthly_rows = {int(row["open_time"]): row for row in monthly_rows_raw}
+
+    daily_fields, daily_rows, anomalies = _normalized_price_rows(
+        spec.dataset, parsed, day=spec.when
+    )
+    if tuple(daily_fields) != tuple(fields):
+        raise BackfillIntegrityError(f"daily/monthly output columns differ: {spec.key}")
+
+    day_start_ms = int(datetime.combine(spec.when, time.min, tzinfo=timezone.utc).timestamp() * 1000)
+    expected_day = set(range(day_start_ms, day_start_ms + 86_400_000, 3_600_000))
+    missing_daily = sorted(expected_day - set(daily_rows))
+    extra_daily = sorted(set(daily_rows) - expected_day)
+    if missing_daily:
+        anomalies.append({
+            "code": "DAILY_SOURCE_MISSING_HOURS",
+            "missing_open_times_ms": missing_daily,
+        })
+    if extra_daily:
+        anomalies.append({
+            "code": "DAILY_SOURCE_EXTRA_HOURS",
+            "open_times_ms": extra_daily,
+        })
+
+    tolerance = Decimal(str(tolerance_pct))
+    unsafe: set[int] = set()
+    sorted_daily = sorted(daily_rows)
+    for previous_time, following_time in zip(sorted_daily, sorted_daily[1:]):
+        if following_time - previous_time != 3_600_000:
+            continue
+        gap_pct = _price_continuity_gap_pct(
+            daily_rows[previous_time], daily_rows[following_time]
+        )
+        if gap_pct is None or gap_pct > tolerance:
+            unsafe.add(following_time)
+            anomalies.append({
+                "code": "OPEN_CLOSE_CONTINUITY_ABOVE_TOLERANCE",
+                "previous_open_time_ms": previous_time,
+                "following_open_time_ms": following_time,
+                "gap_pct": str(gap_pct) if gap_pct is not None else None,
+                "tolerance_pct": str(tolerance),
+                "source": "daily_internal",
+            })
+
+    missing_targets = set(int(x) for x in entry.get("missing_open_times_ms", []))
+    added: list[dict[str, str]] = []
+    conflicts: list[dict[str, Any]] = []
+    identical_existing = 0
+    combined_rows: dict[int, Mapping[str, Any]] = dict(monthly_rows)
+    for stamp, daily_row in daily_rows.items():
+        monthly_row = monthly_rows.get(stamp)
+        if monthly_row is not None:
+            if monthly_row == daily_row:
+                identical_existing += 1
+            else:
+                conflicts.append({
+                    "code": "MONTHLY_DAILY_CONFLICT",
+                    "open_time_ms": stamp,
+                    "differing_fields": [
+                        field for field in fields if monthly_row.get(field) != daily_row.get(field)
+                    ],
+                    "monthly_row": dict(monthly_row),
+                    "daily_row": dict(daily_row),
+                    "resolution": "KEEP_MONTHLY",
+                })
+            continue
+        combined_rows[stamp] = daily_row
+
+    for stamp in sorted(missing_targets):
+        daily_row = daily_rows.get(stamp)
+        if daily_row is None or stamp in monthly_rows or stamp in unsafe:
+            continue
+        left = combined_rows.get(stamp - 3_600_000)
+        right = combined_rows.get(stamp + 3_600_000)
+        for neighbor, side in ((left, "left"), (right, "right")):
+            if neighbor is None:
+                continue
+            previous, following = (
+                (neighbor, daily_row) if side == "left" else (daily_row, neighbor)
+            )
+            gap_pct = _price_continuity_gap_pct(previous, following)
+            if gap_pct is None or gap_pct > tolerance:
+                unsafe.add(stamp)
+                anomalies.append({
+                    "code": "OPEN_CLOSE_CONTINUITY_ABOVE_TOLERANCE",
+                    "open_time_ms": stamp,
+                    "neighbor": side,
+                    "gap_pct": str(gap_pct) if gap_pct is not None else None,
+                    "tolerance_pct": str(tolerance),
+                    "source": "monthly_daily_boundary",
+                })
+                break
+        if stamp not in unsafe:
+            added.append(daily_row)
+
+    if added:
+        _upsert_csv(store, relative, fields, added, ("open_time",))
+    added_stamps = sorted(int(row["open_time"]) for row in added)
+    remaining = sorted(missing_targets - set(added_stamps))
+    if added_stamps and not remaining:
+        status = "FILLED_FROM_DAILY"
+    elif added_stamps:
+        status = "PARTIALLY_FILLED_FROM_DAILY"
+    else:
+        status = "DAILY_VALIDATION_INCOMPLETE"
+    summary = {
+        "family": PRICE_OUTPUT_DIRS[spec.dataset],
+        "dataset": spec.dataset,
+        "date": spec.when.isoformat(),
+        "object_key": spec.key,
+        "source_zip_sha256": record.get("source_zip_sha256"),
+        "candles_added": len(added_stamps),
+        "added_open_times_ms": added_stamps,
+        "requested_missing_open_times_ms": sorted(missing_targets),
+        "remaining_missing_open_times_ms": remaining,
+        "identical_monthly_rows": identical_existing,
+        "conflicts": conflicts,
+        "anomalies": anomalies,
+        "continuity_tolerance_pct": str(tolerance),
+        "status": status,
+    }
+    entry.update(summary)
+    record["gap_fill"] = summary
+    return summary
+
+
+def _mark_daily_gap_fill_absent(
+    spec: fetch.ObjectSpec, record: dict[str, Any], checkpoint: dict[str, Any],
+) -> dict[str, Any]:
+    entry = _gap_fill_entry(checkpoint, spec.dataset, spec.when)
+    if entry is None:
+        raise BackfillPlanError(f"daily gap-fill catalog entry missing: {spec.key}")
+    summary = {
+        "family": PRICE_OUTPUT_DIRS[spec.dataset],
+        "dataset": spec.dataset,
+        "date": spec.when.isoformat(),
+        "object_key": spec.key,
+        "source_zip_sha256": None,
+        "candles_added": 0,
+        "added_open_times_ms": [],
+        "requested_missing_open_times_ms": sorted(entry.get("missing_open_times_ms", [])),
+        "remaining_missing_open_times_ms": sorted(entry.get("missing_open_times_ms", [])),
+        "identical_monthly_rows": 0,
+        "conflicts": [],
+        "anomalies": [],
+        "status": "DAILY_CHECKSUM_404",
+    }
+    entry.update(summary)
+    record["gap_fill"] = summary
+    return summary
 
 def _price_rows(store: fetch.OutputStore, dataset: str, symbol: str) -> list[dict[str, str]]:
     fields, rows = _read_csv(store.safe_path(_relative(dataset, "1h", symbol)))
@@ -1166,6 +1541,7 @@ def run_backfill(
     stop_requested: Callable[[], bool] | None = None,
     discover_bounds: bool = True,
     plan_override: Sequence[fetch.ObjectSpec] | None = None,
+    enable_daily_gap_fill: bool = True,
 ) -> dict[str, Any]:
     """Run or resume one symbol/range. Network tests must inject FakeTransport."""
     if symbol not in core.ALLOWED_SYMBOLS:
@@ -1194,17 +1570,18 @@ def run_backfill(
             or checkpoint.get("pipeline_version") != PIPELINE_VERSION
         ):
             raise BackfillPlanError("checkpoint schema, symbol or requested range mismatch")
-        plan = _restore_plan(checkpoint)
-        pending = checkpoint.get("pending_publication", [])
+        plan = list(_restore_plan(checkpoint))
+        pending = list(checkpoint.get("pending_publication", []))
         sample = date.fromisoformat(checkpoint["sample_month"]) if checkpoint.get("sample_month") else None
         plan_hash = checkpoint.get("plan_sha256")
     else:
         if plan_override is not None:
-            plan = tuple(plan_override)
+            plan = list(plan_override)
             pending = []
             sample = _sample_month(first, last, now)
         else:
-            plan, pending, sample = build_backfill_plan(symbol, first, last, now)
+            built_plan, pending, sample = build_backfill_plan(symbol, first, last, now)
+            plan = list(built_plan)
         if not plan or any(spec.symbol != symbol for spec in plan):
             raise BackfillPlanError("plan is empty or contains wrong symbol")
         plan_payload = {
@@ -1219,11 +1596,30 @@ def run_backfill(
             "plan_sha256": plan_hash, "plan": [_plan_item(spec) for spec in plan],
             "pending_publication": pending, "sample_month": sample.isoformat() if sample else None,
             "cursor": 0, "objects": [None for _ in plan],
+            "gap_fills": [],
             "boundary_discovery": None,
             "created_at_utc": core.format_metadata_timestamp(now), "updated_at_utc": core.format_metadata_timestamp(now),
         }
     if len(checkpoint.get("objects", [])) != len(plan):
         raise BackfillPlanError("checkpoint object count differs from plan")
+    plan = list(plan)
+    objects = checkpoint["objects"]
+    checkpoint.setdefault("gap_fills", [])
+    pending = list(pending)
+    tolerance = limits.daily_gap_fill_continuity_tolerance_pct
+    if not Decimal(str(tolerance)).is_finite() or not 0 <= tolerance <= 100:
+        raise ValueError("daily gap-fill continuity tolerance must be finite and in 0..100 percent")
+
+    # A resumed run may have completed monthly objects but not yet scheduled
+    # daily gap fills (or the daily publication window may have opened meanwhile).
+    if enable_daily_gap_fill:
+        for index, spec in enumerate(list(plan)):
+            record = objects[index]
+            if isinstance(record, Mapping) and record.get("status") == "PRESENT_VERIFIED":
+                _schedule_daily_gap_fills(
+                    spec, store, plan, objects, checkpoint, pending, now,
+                    symbol, first, last, sample,
+                )
 
     budget = fetch.RequestBudget(fetch_limits, clock=monotonic_clock, sleeper=sleeper)
     client = fetch.ArchiveHTTPClient(
@@ -1260,8 +1656,15 @@ def run_backfill(
             record, parsed = _fetch_verified(spec, client, cache, probes, limits, wall_clock)
             if record["status"] == "PRESENT_VERIFIED":
                 assert parsed is not None
-                _process(spec, parsed, record, store, checkpoint)
+                if spec.role == "daily_gap_fill":
+                    _apply_daily_gap_fill(
+                        spec, parsed, record, store, checkpoint, tolerance,
+                    )
+                else:
+                    _process(spec, parsed, record, store, checkpoint)
                 bytes_downloaded += int(record.get("zip_bytes") or 0)
+            elif spec.role == "daily_gap_fill" and record["status"] == "ABSENT_CONFIRMED":
+                _mark_daily_gap_fill_absent(spec, record, checkpoint)
             objects[index] = _compact_object_record(spec, record)
             checkpoint["cursor"] = index + 1
             checkpoint["objects"] = objects
@@ -1275,6 +1678,11 @@ def run_backfill(
                 "last_completed_object": spec.key,
             }
             store.write_json(CHECKPOINT_PATH, checkpoint)
+            if enable_daily_gap_fill and spec.role == "primary_1h" and spec.period == "monthly":
+                _schedule_daily_gap_fills(
+                    spec, store, plan, objects, checkpoint, pending, now,
+                    symbol, first, last, sample,
+                )
         run_status = "COMPLETE"
     except (
         fetch.RetryableStop, fetch.BudgetExceeded, fetch.HostStop, fetch.SecurityError,
@@ -1297,7 +1705,10 @@ def run_backfill(
     gaps = _finalize_price(store, symbol)
     _finalize_funding(store, symbol)
     for spec, record in zip(plan, checkpoint["objects"]):
-        if isinstance(record, Mapping) and record.get("status") == "ABSENT_CONFIRMED":
+        if (
+            isinstance(record, Mapping) and record.get("status") == "ABSENT_CONFIRMED"
+            and spec.role != "daily_gap_fill"
+        ):
             gap = record.get("gap") or {}
             gaps.append({
                 "symbol": symbol, "dataset": spec.dataset,
@@ -1329,6 +1740,34 @@ def run_backfill(
             "path": metrics_profile_path, "bytes": len(profile_bytes),
             "sha256": _sha(profile_bytes),
         }
+    gap_fill_report = [dict(item) for item in checkpoint.get("gap_fills", [])]
+    for item in gap_fill_report:
+        known_gaps_entry = {
+            "symbol": symbol,
+            "dataset": item.get("dataset"),
+            "family": item.get("family"),
+            "date": item.get("date"),
+            "period_start": item.get("date"),
+            "object_key": item.get("object_key"),
+            "monthly_object_key": item.get("monthly_object_key"),
+            "status": item.get("status"),
+            "reason": "MISSING_1H_SOURCE_CANDLES",
+            "missing_candles_original": len(item.get("requested_missing_open_times_ms", item.get("missing_open_times_ms", []))),
+            "candles_filled": int(item.get("candles_added", 0) or 0),
+            "remaining_missing_open_times_ms": list(item.get("remaining_missing_open_times_ms", [])),
+            "classified": True,
+        }
+        gaps.append(known_gaps_entry)
+    monthly_daily_conflicts = [
+        {key: value for key, value in conflict.items()}
+        | {"dataset": item.get("dataset"), "family": item.get("family"), "date": item.get("date")}
+        for item in gap_fill_report for conflict in item.get("conflicts", [])
+    ]
+    gap_fill_anomalies = [
+        {key: value for key, value in anomaly.items()}
+        | {"dataset": item.get("dataset"), "family": item.get("family"), "date": item.get("date")}
+        for item in gap_fill_report for anomaly in item.get("anomalies", [])
+    ]
     manifest = {
         "schema_version": 1, "pipeline_version": PIPELINE_VERSION,
         "market": "USD_M", "contract_type": "USDT_M_PERPETUAL",
@@ -1346,6 +1785,9 @@ def run_backfill(
         "outputs": outputs,
         "metrics_column_profiles": metrics_profile_artifact,
         "pending_publication": pending, "known_gaps": gaps, "anomalies": anomalies,
+        "gap_fills": gap_fill_report,
+        "monthly_daily_conflicts": monthly_daily_conflicts,
+        "gap_fill_anomalies": gap_fill_anomalies,
         "arbitration_sample": arbitration,
         "aggregation": {
             "price_1h_to_4h_1d": "exact complete UTC buckets; no partial bars or forward-fill",
@@ -1359,6 +1801,8 @@ def run_backfill(
             "reference_tolerance_pct": REFERENCE_TOLERANCE_PCT,
             "archive_anomaly_threshold_pct": ARCHIVE_ANOMALY_THRESHOLD_PCT,
             "reference_large_deviation_threshold_pct": REFERENCE_LARGE_DEVIATION_THRESHOLD_PCT,
+            "daily_gap_fill_continuity_tolerance_pct": tolerance,
+            "daily_gap_fill_enabled": enable_daily_gap_fill,
             "metrics_5m_raw_saved": False, "source_zip_saved": False,
         },
         "safety_limits": {
@@ -1459,11 +1903,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--from", dest="from_month", required=True, type=parse_month)
     parser.add_argument("--to", dest="to_month", required=True, type=parse_month)
     parser.add_argument("--output-dir", required=True)
+    parser.add_argument(
+        "--daily-gap-fill-continuity-tolerance-pct",
+        type=float, default=DAILY_GAP_FILL_CONTINUITY_TOLERANCE_PCT,
+        help="Maximum open/previous-close discontinuity accepted for a daily gap-fill candle (0..100 percent).",
+    )
+    parser.add_argument("--disable-daily-gap-fill", action="store_true")
     args = parser.parse_args(argv)
     try:
         result = run_backfill(
             args.output_dir, symbol=args.symbol,
             from_month=args.from_month, to_month=args.to_month,
+            limits=BackfillLimits(
+                daily_gap_fill_continuity_tolerance_pct=args.daily_gap_fill_continuity_tolerance_pct,
+            ),
+            enable_daily_gap_fill=not args.disable_daily_gap_fill,
         )
     except (ValueError, BackfillError, fetch.FetchError, core.ArchiveError) as exc:
         parser.exit(2, f"error: {type(exc).__name__}: {exc}\n")
